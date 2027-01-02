@@ -30,6 +30,7 @@
 #include <nx/runtime.h>
 
 #include "import/nier_shaders.h"
+#include "credits.h"
 #include "gear.h"
 #include "gear_use.h"
 #include "item_use.h"
@@ -40,9 +41,13 @@
 #include "logo_file.h"
 #include "map_looks.h"
 #include "map_pieces.h"
+#include "game_marker.h"
 #include "map_store.h"
+#include "minimap_marks.h"
 #include "marker_quest.h"
 #include "menu_symbols.h"
+#include "misc_picture.h"
+#include "achievement_record.h"
 #include "movie_rate.h"
 #include "nvn/nvn_frame_rows.h"
 #include "nvn/nvn_live_settings.h"
@@ -79,6 +84,8 @@ bool g_found = false;
 std::map<uint32_t, std::string> g_names;
 std::vector<std::pair<uint32_t, QuestState>> g_quests;  // by number, those the game's menu shows
 std::map<std::string, std::string> g_quest_texts;
+std::vector<QuestNeed> g_quest_needs;             // all quests', once the game has loaded them
+std::map<uint32_t, std::string> g_need_wordings;  // QuestNeed::text
 Gear g_gear;
 bool g_gear_found = false;
 int g_who = -1;                     // whose sets are in use (Gear::kOthers, kNines), -1: nobody is played
@@ -180,6 +187,28 @@ void find_items(bool heap) {
         log("live: item table at %s: %d items, %d slots, money %u", where(c.table.address).c_str(), c.table.used, c.table.run, c.money);
 }
 
+// The player's items where the game's own item manager has them, once someone is played: also in a new game, whose table
+// find_item_tables() does not take for one (seen in the prologue, until the first save is loaded). 0: not known.
+uint64_t managers_table() {
+    static bool played = false;
+    static uint64_t logged = 0;
+    if (!played && !(played = nier::use::player_present())) return 0;
+    const uint64_t at = nier::use::items();
+    const Range globals = module_ranges().data;
+    const bool ok = at && globals.has(at - 0x30570) && globals.has(at + kItemSlots * sizeof(Slot));
+    if (at != logged) {
+        logged = at;
+        log("live: the game's own items are at %s%s", where(at).c_str(), ok ? "" : ", not where they are expected");
+        int odd = 0;  // what keeps the table from being found by its shape
+        const std::vector<Slot> slots = ok ? read_slots(at) : std::vector<Slot>();
+        for (size_t k = 0; k < slots.size(); k++)
+            if (!slot_used(slots[k]) && !slot_empty(slots[k]) && odd++ < 6)
+                log("live: slot %zu is of another shape: %x %x %x", k, slots[k].id, slots[k].status, slots[k].count);
+        if (ok) log("live: %d of %zu slots are of another shape", odd, slots.size());
+    }
+    return ok ? at : 0;
+}
+
 // The saves the game has loaded hold tables of the same shape: players_table().
 void poll_items() {
     const Range globals = module_ranges().data;
@@ -200,6 +229,17 @@ void poll_items() {
         states.push_back({c.money, c.table.used, c.changes, globals.has(c.table.address)});
         valid_ones.push_back(&c);
     }
+    if (const uint64_t at = managers_table()) {
+        std::vector<Slot> slots = read_slots(at);
+        if (slots.empty()) return;
+        const uint32_t money = money_of(at);
+        if (at != g_players) log("live: the player's items are at %s, money %u, as the game has it", where(at).c_str(), money);
+        g_players = at;
+        std::lock_guard lk(g_lock);
+        g_found = true, g_items = std::move(slots), g_money = money;
+        std::erase_if(g_tables, [](const Candidate& c) { return c.misses > 5; });
+        return;
+    }
     const int k = players_table(states);
     if (k >= 0) {
         const Candidate& best = *valid_ones[size_t(k)];
@@ -218,7 +258,44 @@ void poll_items() {
 
 // ---- the player's quests ----
 
+void find_quest_needs() {
+    if (!g_quest_needs.empty()) return;  // only this thread writes it
+    static uint64_t looked_at = 0;
+    uint64_t at = 0;
+    if (!read_memory(main_module()->base + kQuestNeeds, &at, 8) || !at || at == looked_at) return;
+    looked_at = at;
+    auto needs = quest_needs(at);
+    log("live: %zu items asked for by quests, in the game's table at %s", needs.size(), where(at).c_str());
+    std::string s;  // quest/step: item x count (its text)
+    for (size_t k = 0; k < needs.size(); k++) {
+        char one[64];
+        std::snprintf(one, sizeof one, " %u/%u:%ux%u(%u)", needs[k].quest, needs[k].step, needs[k].item, needs[k].count, needs[k].text);
+        s += one;
+        if (k % 12 == 11 || k + 1 == needs.size()) log("live: asked for:%s", s.c_str()), s.clear();
+    }
+    std::lock_guard lk(g_lock);
+    g_quest_needs = std::move(needs);
+}
+
+// How the quests are in this playthrough, by name ("q091"); empty while it is not known.
+std::map<std::string, std::string> quests_now() {
+    std::vector<std::pair<std::string, std::string>> list;
+    if (!story_list(main_module()->base + kStoryNow, list)) return {};
+    return {list.begin(), list.end()};
+}
+
+// Those that have a "FIN" at all. The game's list of them does not change.
+const std::set<std::string>& quests_with_fin() {
+    static std::set<std::string> names;
+    std::vector<std::pair<std::string, std::string>> list;
+    if (names.empty() && story_list(main_module()->base + kStoryKnown, list))
+        for (const auto& [name, state] : list)
+            if (state == "FIN") names.insert(name);
+    return names;
+}
+
 void poll_quests() {
+    find_quest_needs();
     static const std::vector<Quest> all = [] {
         auto quests = find_quests(module_ranges().ro);
         log("live: %zu quests in the game's list", quests.size());
@@ -226,12 +303,37 @@ void poll_quests() {
     }();
     static std::vector<uint32_t> last;
     std::vector<uint32_t> now(all.size());
+    static std::map<uint32_t, std::string> last_story;
+    const auto story = quests_now();
+    static int how = -1;
+    if (g_players && how != int(!story.empty())) {
+        how = !story.empty();
+        log("live: quests %s; %zu can go on after they are done", how ? "as in this playthrough" : "only as in the save", quests_with_fin().size());
+    }
+    uint32_t extra = 1;
+    read_memory(main_module()->base + kExtraContent, &extra, 4);
     std::vector<std::pair<uint32_t, QuestState>> shown;
     for (size_t k = 0; k < all.size() && g_players; k++) {
         if (!read_memory(g_players - 0x30570 + quest_state_offset(all[k].place), &now[k], 4)) return;
         if (last.size() == now.size() ? now[k] != last[k] : now[k] != kNone)
             log("live: quest %03u: state %d", all[k].number, int(now[k]));
-        if (const QuestState s = quest_state(now[k]); s.kind != QuestState::kNotShown) shown.push_back({all[k].number, s});
+        QuestState s = quest_state(now[k]);
+        if (!story.empty()) {
+            const uint32_t number = all[k].number;
+            char name[8];
+            std::snprintf(name, sizeof name, "q%03u", number % 1000);
+            const auto is = story.find(name);
+            const std::string state = is == story.end() ? "" : is->second;
+            s = !extra && is_extra_quest(number) ? QuestState{} : menu_state(number, state, now[k], quests_with_fin().count(name), quest_parts(main_module()->base + kQuestParts, number));
+            if (s.kind == QuestState::kDone && s.step == 3)
+                for (uint32_t k = 1; k <= 2; k++)
+                    if (story.count(name + ("_END_" + std::to_string(k)))) s.ending = k;
+            if (std::string& before = last_story[number]; before != state) {
+                log("live: quest %03u: now %s, in the save %d: list %d, step %u", number, state.empty() ? "nothing" : state.c_str(), int(now[k]), int(s.kind), s.step);
+                before = state;
+            }
+        }
+        if (s.kind != QuestState::kNotShown) shown.push_back({all[k].number, s});
     }
     if (g_players) last = std::move(now);
     std::lock_guard lk(g_lock);
@@ -243,13 +345,17 @@ void poll_quests() {
 void poll_gear() {
     std::vector<uint32_t> w((kGearTo - kGearFrom) / 4);
     Gear now;
+    uint32_t bad = 0;
     const bool ok = g_players && read_memory(g_players - 0x30570 + kGearFrom, w.data(), w.size() * 4) &&
-                    read_gear([&](uint32_t at) { return w[(at - kGearFrom) / 4]; }, now);
+                    read_gear([&](uint32_t at) { return w[(at - kGearFrom) / 4]; }, now, &bad);
     uint32_t kind = 0, set = 2, out = 3;
     const uint64_t player = nier::use::player();
     const int who = player && read_memory(player + nier::use::kEntityKind, &kind, 4) && read_memory(player + nier::use::kSetInUse, &set, 4) ? nier::use::sets_of(kind) : -1;
     if (who < 0 || !read_memory(player + nier::use::kPodOut, &out, 4) || out > 3) out = 3;
-    static int logged = 0;
+    static int logged = 0, bads = 0;
+    static uint32_t last_bad = 0;
+    if (bad && bad != last_bad && bads++ < 20) log("live: gear: not as expected at +%x: %x", bad, w[(bad - kGearFrom) / 4]);
+    last_bad = bad;
     std::lock_guard lk(g_lock);
     if (ok == g_gear_found && now == g_gear && who == g_who && set == g_set && out == g_pod_out) return;
     if (logged++ < 200) {
@@ -464,7 +570,7 @@ void learn_use() {
     auto counts = [&] {
         std::map<uint32_t, uint32_t> n;
         for (const Slot& s : read_slots(from))
-            if (slot_used(s)) n[s.id] += s.count;
+            if (slot_held(s)) n[s.id] += s.count;
         return n;
     };
     const auto before = counts();
@@ -673,6 +779,11 @@ struct Objective {                      // of the game's list of the map's icons
     int quest;                          // its number, 0: the story, nier::use::kNoQuest
 };
 std::vector<Objective> g_objectives;
+// The world on the plane of g_own's map, as MinimapFrame::world has it for the window.
+double g_world[6];
+int g_world_of = -1;  // as g_fit_of
+std::atomic<bool> g_told_failed{false};  // the icons drawn are not what the game's code says (minimap_marks.h): as if it said nothing
+std::atomic<bool> g_told{false};         // g_own has its icons from there
 int g_objectives_of = -1;               // as g_fit_of
 constexpr double kMapScale = 1024.0 / 560;  // of the map's plane, for a metre
 constexpr uint64_t kPictureAge = 120'000 * kMs;
@@ -730,6 +841,61 @@ int mark(int held_ms) {
     return number;
 }
 
+// What the game's code said of the icons among `quads`, those of `frame`, and in `of` the game's frame that they are from.
+// How many it had lately, or -1: it says nothing.
+int tell(std::vector<MapQuad>& quads, const nvn::UiFrame& frame, uint64_t now, MinimapFrame& of) {
+    static MinimapTrust trust;
+    static int logged = 0, changes = 0;
+    static bool found = false;
+    MinimapFrame last;
+    if (!minimap_frames().last(last)) return -1;
+    std::vector<size_t> icons;
+    std::vector<std::array<float, 2>> at, others;
+    bool map = false;
+    for (size_t k = 0; k < quads.size(); k++) {
+        const MapQuad& q = quads[k];
+        map |= OwnMap::is_map(q);
+        if (!q.icon) continue;
+        const float u = (q.left + q.right) / 2, v = (q.top + q.bottom) / 2;
+        const std::array<float, 2> middle{q.m[0] * u + q.m[1] * v + q.m[2] - kMapX, q.m[3] * u + q.m[4] * v + q.m[5] - kMapY};
+        if (frame.quads[k].own) icons.push_back(k), at.push_back(middle);
+        else others.push_back(middle);
+    }
+    std::vector<bool> known;
+    const std::vector<MinimapMark> marks = minimap_frames().match(at, &known, &of);
+    const bool listed = !last.marks.empty() && now - last.time < 500 * kMs, own = !marks.empty();
+    trust.take(map, listed, own);
+    if (!own) {  // near enough until an icon is known
+        of = MinimapFrame();
+        if (g_world_of != g_own.icons().clears() && now - last.time < 100 * kMs) of = last;
+    }
+    if ((own && !found) || (!own && map && listed && trust.wrong() % 60 == 59 && logged++ < 10)) {
+        found |= own;
+        const auto& drawn = own ? at : others;
+        std::string a, b;
+        for (size_t k = 0; k < drawn.size() && k < 6; k++) a += " " + std::to_string(drawn[k][0]) + "," + std::to_string(drawn[k][1]);
+        for (size_t k = 0; k < last.marks.size() && k < 6; k++) b += " " + std::to_string(last.marks[k].x) + "," + std::to_string(last.marks[k].y);
+        log("live: own map: the icons drawn are %s, %zu at%s; %zu others; the game's last %zu, %.0f ms ago, at%s", own ? "known" : "not the game's", drawn.size(), a.c_str(),
+            own ? others.size() : 0, last.marks.size(), double(now - last.time) / 1e6, b.c_str());
+    }
+    if (trust.failed() != g_told_failed) {
+        g_told_failed = trust.failed();
+        if (changes++ < 20) log("live: own map: the minimap's window is %s at frame %llu", trust.failed() ? "left as it is" : "without an edge again", (unsigned long long)g_frame.load());
+    }
+    if (trust.failed()) return -1;
+    for (size_t k = 0; k < marks.size(); k++) {
+        MapQuad& q = quads[icons[k]];
+        q.told = true;
+        if (!known[k]) continue;
+        const MinimapMark& m = marks[k];
+        q.marker = m.kind == nier::use::kMarkerKind, q.objective = m.objective, q.quest = m.quest, q.radius = m.radius * last.scale;
+        q.move_x = m.true_x - m.x, q.move_y = m.true_y - m.y;
+    }
+    // What else the same shader draws there is not the map's.
+    std::erase_if(quads, [](const MapQuad& q) { return q.icon && !q.told; });
+    return int(last.marks.size());
+}
+
 // On the thread that replays the game's drawing, with every frame.
 void take_quads(const nvn::UiFrame& frame) {
     static int logged = 0;
@@ -747,7 +913,26 @@ void take_quads(const nvn::UiFrame& frame) {
         quads.push_back(m);
     }
     std::lock_guard lk(g_own_lock);
-    g_own.take(quads, frame.has_view ? frame.view : nullptr, now, frame.has_border);
+    MinimapFrame of;
+    const int listed = tell(quads, frame, now, of);
+    g_own.take(quads, frame.has_view ? frame.view : nullptr, now, frame.has_border, listed);
+    g_told = listed >= 0;
+    if (of.placed && g_own.live()) {
+        const MapIcons& i = g_own.icons();
+        double x0, y0, x1, y1, x2, y2;
+        i.on_plane(of.world[2], of.world[5], x0, y0);
+        i.on_plane(of.world[2] + 1000 * of.world[0], of.world[5] + 1000 * of.world[3], x1, y1);
+        i.on_plane(of.world[2] + 1000 * of.world[1], of.world[5] + 1000 * of.world[4], x2, y2);
+        const double world[6] = {(x1 - x0) / 1000, (x2 - x0) / 1000, x0, (y1 - y0) / 1000, (y2 - y0) / 1000, y0};
+        std::copy(world, world + 6, g_world);
+        if (g_world_of != i.clears())
+            g_world_of = i.clears(), log("live: own map: the world on it: %.4f %.4f %.1f, %.4f %.4f %.1f", world[0], world[1], world[2], world[3], world[4], world[5]);
+    }
+    if (listed >= 0 && g_own.live()) {
+        g_objectives.clear();
+        for (const MapIcons::Objective& o : g_own.icons().objectives()) g_objectives.push_back({o.x, o.y, o.radius, o.quest});
+        g_objectives_of = g_own.icons().clears();
+    }
     g_own_frames++;
     // For finding scenes in the log: when the minimap goes and comes, and the camera's cuts.
     static int window = -1, windows = 0, cuts = 0;
@@ -802,11 +987,35 @@ void take_quads(const nvn::UiFrame& frame) {
     }
     if ((g_own.live() != was_live || g_own.turns() != did_turn) && logged < 100) {
         logged++;
-        log("live: own map at frame %llu: %s, %zu quads, camera %s, %s", (unsigned long long)g_frame.load(),
-            g_own.live() ? "the game draws it" : "kept", quads.size(), frame.has_view ? "seen" : "not seen",
+        log("live: own map at frame %llu: %s, %zu quads, %zu icons, the game's last at %.3f of their strength, camera %s, %s", (unsigned long long)g_frame.load(),
+            g_own.live() ? "the game draws it" : "kept", quads.size(), g_own.icons().told(), double(g_own.icons().faded()), frame.has_view ? "seen" : "not seen",
             g_own.turns() ? "turns with it" : "does not turn");
     }
     was_live = g_own.live(), did_turn = g_own.turns();
+}
+
+// Where the game's own marker is on g_own's map as it is now, with g_own_lock. False without one.
+bool marker_on_map(float& x, float& y) {
+    float wx, wz;
+    if (g_world_of != g_own.icons().clears() || !nier::use::game_marker(wx, wz)) return false;
+    g_own.place(g_world[0] * wx + g_world[1] * wz + g_world[2], g_world[3] * wx + g_world[4] * wz + g_world[5], x, y);
+    return true;
+}
+
+// Puts it on the map, below the objectives: also while the minimap is away, which would have a new one only when it is back.
+void add_marker(std::vector<MapQuad>& quads) {
+    float x, y;
+    if (quads.empty() || !g_told || !marker_on_map(x, y)) return;
+    MapQuad q = g_own.icons().marker_look();
+    q.show = MapQuad::kMarker;
+    if (!q.picture) {  // the panel draws one until the game has drawn it once
+        const float m[6] = {1, 0, 0, 0, 1, 0};
+        std::copy(m, m + 6, q.m);
+        q.icon = true;
+        q.left = q.top = -9, q.right = q.bottom = 9;
+    }
+    q.m[2] = x, q.m[5] = y;
+    quads.insert(std::find_if(quads.begin(), quads.end(), [](const MapQuad& o) { return o.show == MapQuad::kFar || o.show == MapQuad::kFarArea; }), q);
 }
 
 // ---- the logo of the loading screen (logo.h), and when to show it ----
@@ -916,6 +1125,8 @@ LogoPicture find_symbols() {
     return {};
 }
 
+std::atomic<bool> g_credits{false};  // the credits roll, as of the last scene()
+
 // Before a save is loaded and while the game loads. After that until the game draws its map, or, where it has none, until
 // there is someone to play; in the main menu there may be too, so that counts only after a load.
 bool idle() {
@@ -923,6 +1134,7 @@ bool idle() {
     static std::atomic<int> logged{0};
     static std::atomic<bool> ever{false};  // the game has loaded something
     const uint64_t now = plat::monotonic_ns();
+    if (g_credits) return loaded = now, false;  // they look like a pause; the main menu follows them
     const bool loading = nier::use::loading(), was = loaded != 0;
     if (loading) loaded = now, ever = true;
     else if (was && (g_own_live > loaded || (ever && nier::use::player_present()))) loaded = 0;
@@ -977,7 +1189,25 @@ void watch_state(bool known) {
     }
 }
 
-// Whether the game shows a scene: a film, or one it plays itself. A film while the game draws its map is one on some
+// Whether the credits roll. From one thread, often.
+bool credits() {
+    if (!nier::use::watched()) return false;  // the code may not be there yet
+    static const bool known = [] {
+        const LoadedModule* m = main_module();
+        const uint64_t from = m ? m->info->text : 0, to = m ? from + m->info->text_size : 0;
+        const bool is = nier::use::credits_code_known([&](uint64_t at) { return at >= from && at + 4 <= to ? ld<uint32_t>(m->base + at) : 0; });
+        if (!is) log("live: the credits cannot be seen");
+        return is;
+    }();
+    static nier::use::Credits credits;
+    uint64_t at = 0, phase_at = 0;
+    uint32_t rolls = 0, phase = 0;
+    const auto read = [](uint64_t from, auto& to) { return read_memory(from, &to, sizeof to); };
+    return known && read(main_module()->base + nier::use::kCreditsRoll, at) && at && read(at, rolls) &&
+           read(main_module()->base + nier::use::kPhase, phase_at) && phase_at && read(phase_at, phase) && credits.take(rolls == 1, phase);
+}
+
+// Whether the game shows a scene: a film, one it plays itself, or the credits. A film while the game draws its map is one on some
 // screen in the world, and no scene. From one thread, often.
 bool scene() {
     static Steady steady(200 * kMs, 400 * kMs);
@@ -987,9 +1217,10 @@ bool scene() {
     const uint64_t now = plat::monotonic_ns(), map = g_own_live;
     uint32_t flags[2];
     const bool event = nier::use::in_event(flags), film = movie_shown() && now > map + 500 * kMs;
-    const bool is = steady.take(event || film, now);
+    const bool roll = credits(), is = steady.take(event || film, now) || roll;
+    g_credits = roll;
     if (is != was && changes++ < 200) {
-        if (is) log("live: a scene at frame %llu: %s%s, flags %08x %08x", (unsigned long long)g_frame.load(), event ? "the game's own" : "", film ? event ? ", a film" : "a film" : "", flags[0], flags[1]);
+        if (is) log("live: a scene at frame %llu: %s%s%s, flags %08x %08x", (unsigned long long)g_frame.load(), event ? "the game's own" : "", film ? event ? ", a film" : "a film" : "", roll ? event || film ? ", the credits" : "the credits" : "", flags[0], flags[1]);
         else log("live: the scene is over at frame %llu, after %.1f s, flags %08x %08x", (unsigned long long)g_frame.load(), double(now - began) / 1e9, flags[0], flags[1]);
     }
     if (is && !was) began = now;
@@ -1021,6 +1252,13 @@ void watch_quads() {
     w.icons_fs = "c6c2e21bcb763c56";                                 // the objective, save points, ...
     const float side = kMapSide / 2 + 12, area[4] = {kMapX - side, kMapY - side, kMapX + side, kMapY + side};
     std::copy(area, area + 4, w.icons_area);
+    w.own_icons = [](const std::vector<std::array<float, 2>>& middles) {
+        auto at = middles;
+        for (auto& p : at) p[0] -= kMapX, p[1] -= kMapY;
+        return !minimap_frames().match(at).empty();
+    };
+    // While the minimap itself is not shown its window has no end, so that the game puts all icons where they are.
+    set_minimap_wide([] { return !g_told_failed && nvn::live(nvn::Live::HideMinimap) && plat::monotonic_ns() < g_own_until.load(); });
     w.view_vs = "833624c03e17b4ae", w.view_fs = "089e6f0adee3a387";  // a full-screen pass of the 3D
     w.wanted = [] { return plat::monotonic_ns() < g_own_until.load(); };
     w.border_fs[0] = "db501c4d4c142e11", w.border_fs[1] = "5a05b9f46313f632";
@@ -1209,10 +1447,16 @@ void poll_markers() {
         std::memcpy(&radius, &m.words[9], sizeof radius);
         objectives.push_back({double(m.x), double(m.z), radius > 0 && radius < 1e4f ? double(radius) : 0, m.list == nier::use::kStoryList ? 0 : nier::use::quest_of(m.words)});
     }
+    std::vector<int> on_map;  // also those that are not on the list
+    if (g_told) {
+        std::lock_guard lk(g_own_lock);
+        for (const Objective& o : g_objectives) on_map.push_back(o.quest);
+    }
     {
         std::lock_guard lk(g_lock);
         g_objective_quests.clear();
         for (const Objective& o : objectives) g_objective_quests.insert(o.quest);
+        for (const int quest : on_map) g_objective_quests.insert(quest);
     }
     std::vector<MapMarker> markers;
     for (const StoredMarker& m : stored) markers.push_back({double(m.x), double(m.z), m.kind(), m.id()});
@@ -1223,13 +1467,13 @@ void poll_markers() {
     {
         std::lock_guard lk(g_own_lock);
         WorldFit fit = g_fit;
-        g_objectives.clear();
+        if (!g_told) g_objectives.clear();
         if (g_fit_of != g_own.icons().clears() || !fit.solve(kMapScale)) return;
         g_own.set_markers(markers, fit.scale, fit.left, fit.top, fit.sure);
         sure = fit.sure;
         c = g_own.icons().markers(), looks = g_own.icons().learned();
         for (Objective& o : objectives) o.x = fit.scale * o.x + fit.left + c.off_x, o.y = fit.scale * o.y + fit.top + c.off_y, o.radius *= std::fabs(fit.scale);
-        g_objectives = std::move(objectives), g_objectives_of = g_fit_of;
+        if (!g_told) g_objectives = std::move(objectives), g_objectives_of = g_fit_of;
         at_x = (g_own.icons().player_x() - fit.left - c.off_x) / fit.scale, at_z = (g_own.icons().player_y() - fit.top - c.off_y) / fit.scale;
     }
     static uint64_t reported = 0;
@@ -1338,6 +1582,7 @@ void run() {
     log("live: started, %llu MB of memory in %zu ranges", (unsigned long long)(heap_bytes() >> 20), heap_ranges().size());
     int turn = 0, next_scan = 1, scan_gap = 600;  // turns of 0.2 s
     bool named = false;
+    int name_again = 0, name_tries = 0;  // turns; the texts may not be loaded yet when the first items are there
     for (;;) {
         int command = 0;
         {
@@ -1365,7 +1610,7 @@ void run() {
             status("Looking for your items");
             find_items(true);
             named = false;
-            status(g_tables.empty() ? "No items found. Load a save first" : "");
+            status(g_tables.empty() && !g_players ? "No items found. Load a save first" : "");
         }
         if (turn++ % 3) continue;
         poll_items();
@@ -1380,23 +1625,26 @@ void run() {
         const bool sure = globals >= 2;  // the save's and the player's
         if (!sure && turn % (g_tables.empty() ? 15 : 30) == 1) find_items(false);
         if (!sure && turn >= next_scan) {
-            find_items(true);
+            if (!managers_table()) find_items(true);
             if (g_names.empty()) named = false;  // the names may have been loaded since
             next_scan = turn + scan_gap, scan_gap = std::min(scan_gap * 2, 3000);
         }
-        if (!g_tables.empty() && !named) {
-            named = true;
+        if (named && g_names.empty() && turn >= name_again && name_tries < 8) named = false, name_tries++;
+        if ((!g_tables.empty() || g_players) && !named) {
+            named = true, name_again = turn + 150;
             std::string how = "the game's texts";
             auto texts = find_text_tables(everything(), 200000);
             auto names = item_titles(texts);
             auto quests = quest_texts(texts);
-            auto weapons = numbered_texts(texts, kWeaponNames), programs = numbered_texts(texts, kProgramNames), chips = numbered_texts(texts, kChipNames);
+            auto weapons = weapon_titles(texts), programs = numbered_texts(texts, kProgramNames), chips = numbered_texts(texts, kChipNames);
             if (names.size() < 50) names = find_item_names(everything(), how);
-            log("live: %zu item names: %s; %zu texts of quests; %zu weapons, %zu programs, %zu chips", names.size(), how.c_str(), quests.size(),
+            const auto fish = std::distance(names.lower_bound(kFirstFish), names.end());
+            log("live: %zu item names (%d of fish): %s; %zu texts of quests; %zu weapons, %zu programs, %zu chips", names.size(), int(fish), how.c_str(), quests.size(),
                 weapons.size(), programs.size(), chips.size());
             std::lock_guard lk(g_lock);
             g_names = std::move(names);
             g_quest_texts = std::move(quests);
+            g_need_wordings = numbered_texts(texts, "PAUSE_SUBQUEST_PROGRESS_");
             g_story_names = numbered_texts(texts, "CORE_MAP_MAIN_"), g_new_quest_names = numbered_texts(texts, "CORE_SUB_QUEST_MARKER_Q");
             g_weapon_names = std::move(weapons), g_program_names = std::move(programs), g_chip_names = std::move(chips), g_pod_names = numbered_texts(texts, kPodNames);
         }
@@ -1430,7 +1678,7 @@ std::string text_state() {
     s += "money\t" + std::to_string(g_money) + "\n";
     std::vector<Slot> sorted;
     for (const Slot& i : g_items)
-        if (slot_used(i)) sorted.push_back(i);
+        if (slot_held(i)) sorted.push_back(i);
     std::stable_sort(sorted.begin(), sorted.end(), [](const Slot& a, const Slot& b) {
         return std::pair(item_kind(a.id), a.id) < std::pair(item_kind(b.id), b.id);
     });
@@ -1443,9 +1691,20 @@ std::string text_state() {
         std::replace_if(t.begin(), t.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
         return t;
     };
-    for (const auto& [number, state] : g_quests)
+    for (const auto& [number, state] : g_quests) {
         s += "quest\t" + std::to_string(number) + "\t" + std::to_string(int(state.kind)) + "\t" + one_line(quest_name(g_quest_texts, number)) +
              "\t" + one_line(quest_help(g_quest_texts, number, state)) + "\n";
+        if (state.kind != QuestState::kRunning) continue;
+        for (const QuestNeed& need : g_quest_needs) {
+            if (need.quest != number || need.step != state.step) continue;
+            uint32_t have = 0;
+            for (const Slot& i : g_items)
+                if (slot_held(i) && i.id == need.item) have = i.count;
+            const auto n = g_names.find(need.item);
+            s += "need\t" + std::to_string(number) + "\t" + std::to_string(need.item) + "\t" + std::to_string(have) + "\t" + std::to_string(need.count) + "\t" +
+                 one_line(need_name(need, g_need_wordings, n == g_names.end() ? "" : n->second)) + "\n";
+        }
+    }
     for (int quest : g_objective_quests) {  // the game's quest menu need not have it yet
         const auto& special = quest ? g_new_quest_names : g_story_names;
         const auto n = special.find(quest ? uint32_t(quest) : 1);
@@ -1484,7 +1743,7 @@ std::string text_state() {
 }  // namespace nx
 
 // Live.java. The state as lines of tab-separated fields: status, money, item (id count name kind usable),
-// quest (number, QuestState::Kind, name, text), objective (its quest as in Live_objectives, name; once for each quest), loadout (0 to 2, "101": those that can be taken), set (its light and its heavy
+// quest (number, QuestState::Kind, name, text), need (what its step asks for: the quest's number, the item's, how many the player has, how many it takes, name), objective (its quest as in Live_objectives, name; once for each quest), loadout (0 to 2, "101": those that can be taken), set (its light and its heavy
 // weapon, 0: none, -: 9S has no heavy one; "1" if in use; "1" if it can be changed; twice), fists (name), pod (0 to 2, its program or 0, name, "1" if it is out and another can be taken),
 // weapon (id level name), program (id level name), chip (id, cost, "101": the loadouts that have it, name).
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_nierrecomp_Live_state(JNIEnv* env, jclass) {
@@ -1504,13 +1763,20 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_nierrecomp_Live_command(JNIEnv*
 extern "C" JNIEXPORT void JNICALL Java_io_github_nierrecomp_Live_use(JNIEnv*, jclass, jint id) {
     std::lock_guard lk(nx::g_lock);
     for (const auto& i : nx::g_items)
-        if (nx::slot_used(i) && i.id == uint32_t(id) && i.count > 0 && nx::usable(i.id)) return nier::use::request(i.id);
+        if (nx::slot_held(i) && i.id == uint32_t(id) && nx::usable(i.id)) return nier::use::request(i.id);
 }
 
 // Puts a weapon in a set or takes another set or loadout: what and the numbers as in gear_use.h.
 extern "C" JNIEXPORT void JNICALL Java_io_github_nierrecomp_Live_change(JNIEnv*, jclass, jint what, jint set, jint slot, jint id) {
     nier::use::request_change({nier::use::Change::What(what), uint32_t(set), uint32_t(slot), uint32_t(id)});
 }
+
+// Whether the controller is for the port's menu (GameActivity.onPad) instead of the game.
+extern "C" JNIEXPORT void JNICALL Java_io_github_nierrecomp_Live_screenWish(JNIEnv*, jclass, jboolean on) { nx::plat::screen_wish(on); }
+extern "C" JNIEXPORT void JNICALL Java_io_github_nierrecomp_Live_menuTakesPad(JNIEnv*, jclass, jboolean on) { nx::plat::menu_takes_pad(on); }
+
+// The sound of an achievement's popup.
+extern "C" JNIEXPORT void JNICALL Java_io_github_nierrecomp_Live_earned(JNIEnv*, jclass) { nier::use::request_earned_sound(); }
 
 // Has the game play a sound of its menu: Sound of gear_use.h.
 extern "C" JNIEXPORT void JNICALL Java_io_github_nierrecomp_Live_sound(JNIEnv*, jclass, jint sound) {
@@ -1558,6 +1824,42 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_nierrecomp_Live_symbols(J
     return out;
 }
 
+// The achievements' pictures (misc_picture.h): the one with this number as ARGB, its width and height in `size`; null when there is
+// none. All are read at the first call, which takes a while; -1 lets go of them. From one thread at a time.
+extern "C" JNIEXPORT jintArray JNICALL Java_io_github_nierrecomp_Live_trophy(JNIEnv* env, jclass, jint number, jintArray size) {
+    static std::map<int, nier::live::MiscPicture> all;
+    static bool read = false;
+    if (number < 0) return all.clear(), read = false, nullptr;
+    if (!read) {
+        read = true;
+        std::string why;
+        const uint64_t from = nx::plat::monotonic_ns();
+        all = nier::live::trophy_pictures(nx::romfs_dir(), why);
+        nx::log("achievements: %zu pictures in the game's files, %s, in %llu ms", all.size(), why.c_str(), (unsigned long long)((nx::plat::monotonic_ns() - from) / 1000000));
+    }
+    const auto it = all.find(number);
+    if (it == all.end()) return nullptr;
+    const jint wh[2] = {it->second.width, it->second.height};
+    env->SetIntArrayRegion(size, 0, 2, wh);
+    jintArray out = env->NewIntArray(jsize(it->second.argb.size()));
+    if (out) env->SetIntArrayRegion(out, 0, jsize(it->second.argb.size()), reinterpret_cast<const jint*>(it->second.argb.data()));
+    return out;
+}
+
+// Live.achievementsNow(): the two sets of bits, each as two ints, the lower ones first, and the counters.
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_nierrecomp_Live_achievements(JNIEnv* env, jclass, jintArray out) {
+#if defined(NX_PUBLIC)
+    return JNI_FALSE;  // nothing listens in it yet
+#else
+    nier::achievements::State s;
+    if (!nier::achievements::state(s) || env->GetArrayLength(out) < 13) return JNI_FALSE;
+    jint v[13] = {jint(s.seen), jint(s.seen >> 32), jint(s.said), jint(s.said >> 32)};
+    std::copy(std::begin(s.counts), std::end(s.counts), v + 4);
+    env->SetIntArrayRegion(out, 0, 13, v);
+    return JNI_TRUE;
+#endif
+}
+
 // The minimap, enlarged for the panel: 0 when it is what the panel has (`last`, an earlier answer), else its number.
 // size[0] is its side; the pixels are ARGB, row by row. A few ms: not for the activity's own thread.
 extern "C" JNIEXPORT jint JNICALL Java_io_github_nierrecomp_Live_minimap(JNIEnv* env, jclass, jint last, jintArray pixels,
@@ -1578,6 +1880,25 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_nierrecomp_Live_minimap(JNIEnv*
     return m.seq;
 }
 
+// Sets the game's own marker at a place of that map, or removes it (game_marker.h). False when it cannot be asked for.
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_nierrecomp_Live_setMarker(JNIEnv*, jclass, jboolean there, jfloat x, jfloat y) {
+    if (!nier::use::game_marker_ready()) return false;
+    if (!there) return nier::use::remove_game_marker(), true;
+    double wx, wz;
+    {
+        std::lock_guard lk(nx::g_own_lock);
+        const double* w = nx::g_world;
+        const double det = w[0] * w[4] - w[1] * w[3];
+        if (nx::g_world_of != nx::g_own.icons().clears() || std::fabs(det) < 1e-6) return false;
+        double px, py;
+        nx::g_own.unplace(x, y, px, py);
+        px -= w[2], py -= w[5];
+        wx = (w[4] * px - w[1] * py) / det, wz = (w[0] * py - w[3] * px) / det;
+    }
+    nier::use::set_game_marker(float(wx), float(wz));
+    return true;
+}
+
 // The panel's own map (own_map.h). `quads`: 12 floats each, the six of the matrix, left, top, width, height, alpha,
 // and MapQuad::Show, in the order to draw them, around 0, 0 in the minimap's units; `ids`: two each, the picture and the part
 // of the texture, which stays the same in other colours. How many there are, 0 while there is no map, or -1 when no frame was
@@ -1596,6 +1917,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_nierrecomp_Live_map(JNIEnv* env
         if (nx::g_own_frames == last) return -1;
         last = nx::g_own_frames;
         now = nx::g_own.now();
+        nx::add_marker(now);
     }
     static std::vector<nier::live::MapQuad> shown;
     if (time - given < 500 * nx::kMs && nier::live::same_map_picture(shown, now)) return -1;

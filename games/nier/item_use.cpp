@@ -6,6 +6,7 @@
 
 #include <nx/runtime.h>
 
+#include "achievement_record.h"
 #include "dpad.h"
 #include "gear_use.h"
 #include "live_scan.h"
@@ -45,7 +46,7 @@ uint32_t count_of(uint64_t manager, uint32_t id) {
     const uint64_t money = ld<uint64_t>(manager + 0x68);
     if (!money) return 0;
     for (const live::Slot& s : live::read_slots(money + 4))
-        if (live::slot_used(s) && s.id == id) n += s.count;
+        if (live::slot_held(s) && s.id == id) n += s.count;
     return n;
 }
 
@@ -79,6 +80,9 @@ void tick_hook(CPU& c) {
     }
     const uint64_t returned = c.x[0];
     play_sounds(c);
+#if !defined(NX_PUBLIC)
+    achievements::tick(c);
+#endif
     c.x[0] = returned;
     if (!g_waiting.load(std::memory_order_relaxed)) return;
     uint32_t id;
@@ -156,6 +160,13 @@ bool paused() {
 }
 
 bool watched() { return g_played.load(std::memory_order_relaxed) && ready(); }
+
+uint64_t items() {
+    uint64_t manager = 0, money = 0;
+    if (!g_played.load(std::memory_order_relaxed) || !live::read_memory(g_manager, &manager, 8) || !manager ||
+        !live::read_memory(manager + 0x68, &money, 8)) return 0;
+    return money ? money + 4 : 0;
+}
 
 uint64_t player() { return g_who.load(std::memory_order_relaxed); }
 

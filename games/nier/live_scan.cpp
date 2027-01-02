@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <tuple>
 
@@ -70,6 +71,7 @@ void each_block(Range r, size_t overlap, const std::function<bool(uint64_t, cons
 
 bool slot_used(const Slot& s) { return s.status == kSlotUsed && s.id < 20000 && s.count >= 1 && s.count <= 9999; }
 bool slot_empty(const Slot& s) { return s.id == kNone && (s.status == kNone || s.status == 0) && (s.count == 0 || s.count == kNone); }
+bool slot_held(const Slot& s) { return s.id < 20000 && s.count >= 1 && s.count <= 9999; }
 
 std::vector<Slot> read_slots(uint64_t address, int count) {
     std::vector<Slot> s(count);
@@ -124,7 +126,7 @@ ItemKind item_kind(uint32_t id) {
     if (id < 500) return kSupport;  // speed salves, bait, luck, E-Drug
     if (id < 700) return kMaterial;
     if (id < 1000) return kKeyItem;
-    return id >= 8000 && id < 9000 ? kFish : kOtherItem;
+    return id >= kFirstFish && id < kFirstFish + 1000 ? kFish : kOtherItem;
 }
 
 int players_table(const std::vector<TableState>& tables) {
@@ -415,7 +417,23 @@ std::vector<TextTable> find_text_tables(const std::vector<Range>& ranges, size_t
     return out;
 }
 
-std::map<uint32_t, std::string> item_titles(const std::vector<TextTable>& tables) { return numbered_texts(tables, "CORE_ITEM_NAME_"); }
+std::map<uint32_t, std::string> item_titles(const std::vector<TextTable>& tables) {
+    auto out = numbered_texts(tables, "CORE_ITEM_NAME_");
+    for (auto& [n, text] : numbered_texts(tables, "CORE_FISH_"))
+        if (n < kFishes) out[kFirstFish + n] = std::move(text);
+    return out;
+}
+
+std::map<uint32_t, std::string> weapon_titles(const std::vector<TextTable>& tables) {
+    auto out = numbered_texts(tables, "CORE_WP_NAME_");
+    for (const TextTable& t : tables)
+        for (const auto& [key, text] : t.rows) {
+            if (text.empty()) continue;
+            if (key == "CORE_WP_NAME_00f0") out[1875] = text;
+            if (key == "CORE_WP_NAME_00f1") out[1876] = text;
+        }
+    return out;
+}
 
 std::map<uint32_t, std::string> numbered_texts(const std::vector<TextTable>& tables, const std::string& prefix) {
     std::map<uint32_t, std::string> out;
@@ -482,6 +500,67 @@ QuestState quest_state(uint32_t value) {
     return {};
 }
 
+bool story_list(uint64_t address, std::vector<std::pair<std::string, std::string>>& out) {
+    out.clear();
+    uint64_t head[2] = {}, after[2] = {};
+    if (!read_memory(address, head, sizeof head) || !head[0] || !head[1] || head[1] > 0x10000) return false;
+    std::vector<uint64_t> w(head[1] * 4);
+    if (!read_memory(head[0], w.data(), w.size() * 8)) return false;
+    const auto text = [](uint64_t object) {
+        char b[0x38 + 24] = {};  // its characters follow it, as a rule
+        if (!object || !read_memory(object, b, sizeof b - 1)) return std::string();
+        const uint64_t where = at<uint64_t>(reinterpret_cast<const uint8_t*>(b) + 0x28);
+        if (where != object + 0x38 && (!where || !read_memory(where, b + 0x38, 23))) return std::string();
+        return std::string(b + 0x38);
+    };
+    for (size_t k = 0; k < w.size(); k += 4) {
+        const std::string name = text(w[k]);
+        if (name.size() < 4 || name[0] != 'q') continue;
+        out.push_back({name, text(w[k + 1])});
+    }
+    return read_memory(address, after, sizeof after) && std::equal(head, head + 2, after) && !out.empty();
+}
+
+QuestParts quest_parts(uint64_t address, uint32_t number) {
+    constexpr uint32_t kRecord = 0x208;
+    uint64_t head[2] = {};
+    QuestParts is;
+    if (!read_memory(address, head, sizeof head) || !head[0]) return is;
+    const uint32_t count = uint32_t(head[1]);
+    for (uint32_t k = 0; k < std::min(count, 256u); k++) {
+        uint8_t r[0x20] = {};
+        if (!read_memory(head[0] + uint64_t(k) * kRecord, r, sizeof r) || at<uint32_t>(r) != number) continue;
+        is.known = true;
+        std::vector<int32_t> parts(std::min<uint64_t>(at<uint64_t>(r + 0x18), 30) * 4);
+        if (parts.empty() || !read_memory(at<uint64_t>(r + 0x10), parts.data(), parts.size() * 4)) return is;
+        for (size_t p = 0; p < parts.size(); p += 4) is.end |= parts[p] == 3, is.fin |= parts[p] == 4 && parts[p + 1] == -1;
+        return is;
+    }
+    return is;
+}
+
+QuestState menu_state(uint32_t number, const std::string& now, uint32_t saved, bool fin, QuestParts parts) {
+    const auto after = [&](const char* start) {  // the number behind it, 0: another word
+        const size_t n = std::strlen(start);
+        return now.compare(0, n, start) == 0 ? uint32_t(std::strtoul(now.c_str() + n, nullptr, 10)) : 0;
+    };
+    const bool done_is_all = !parts.known || !fin || !(number == 32 || parts.end || parts.fin);
+    const bool end_is_all = !parts.known || !parts.fin;
+    if (now.empty() || now == "REQ" || (number == 250 && now == "REQ_2")) return {};
+    if (now == "CLR") return {QuestState::kRunning, QuestState::kToReport};
+    if (now == "DONE") return done_is_all ? QuestState{QuestState::kDone, 2} : QuestState{QuestState::kRunning, QuestState::kDoneSoFar};
+    if (now == "END") return end_is_all ? QuestState{QuestState::kDone, 3} : QuestState{QuestState::kRunning, QuestState::kDoneSoFar};
+    if (now == "FIN") return {QuestState::kDone, 4};
+    if (now == "FAIL") return {QuestState::kBroken, saved};
+    if (now == "BREAK") {  // what was done before counts
+        if (saved == 0xffffffff) return {};
+        if (saved == 4 || ((saved == 2 || saved == 3) && done_is_all)) return {QuestState::kDone, saved};
+        return {QuestState::kBroken, saved};
+    }
+    if (const uint32_t how = after("FAIL_")) return {QuestState::kFailed, how};
+    return {QuestState::kRunning, after("RUN_")};
+}
+
 std::map<std::string, std::string> quest_texts(const std::vector<TextTable>& tables) {
     static const std::string kKey = "PAUSE_QUEST_";
     std::map<std::string, std::string> out;
@@ -510,6 +589,11 @@ std::string quest_name(const std::map<std::string, std::string>& texts, uint32_t
 }
 
 std::string quest_help(const std::map<std::string, std::string>& texts, uint32_t number, QuestState state) {
+    if (state.kind == QuestState::kBroken) {
+        const QuestState before = quest_state(state.step);
+        return before.kind == QuestState::kNotShown ? "" : quest_help(texts, number, before);
+    }
+    if (state.kind == QuestState::kRunning && state.step == QuestState::kDoneSoFar) state = {QuestState::kDone, 2};
     std::string s;
     if (state.kind == QuestState::kRunning && state.step == QuestState::kToReport)
         s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/CLR", number);
@@ -518,9 +602,45 @@ std::string quest_help(const std::map<std::string, std::string>& texts, uint32_t
     if (state.kind == QuestState::kFailed) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/FAIL_%u", number, state.step);
     if (state.kind == QuestState::kDone) {
         if (state.step == 4) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/FIN", number);
+        if (state.step == 3 && state.ending) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u_END_%u", number, state.ending);
+        if (state.step == 3 && s.empty()) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/END", number);
         if (s.empty()) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/DONE", number);
     }
     return s;
+}
+
+std::vector<QuestNeed> quest_needs(uint64_t address) {
+    constexpr uint32_t kRecord = 0x18, kMost = 4096, kFirstNoItem = 1000;  // weapons and the like come after the items
+    uint8_t head[0x14];
+    if (!address || !read_memory(address, head, sizeof head)) return {};
+    const uint32_t from = at<uint32_t>(head + 8), count = at<uint32_t>(head + 0x10);
+    if (from < sizeof head || from > 0x10000 || !count || count > kMost) return {};
+    std::vector<uint8_t> all(size_t(count) * kRecord);
+    if (!read_memory(address + from, all.data(), all.size())) return {};
+    std::vector<QuestNeed> out;
+    for (uint32_t k = 0; k < count; k++) {
+        const uint8_t* r = &all[size_t(k) * kRecord];
+        const QuestNeed n{at<uint16_t>(r), r[2], r[8], at<uint32_t>(r + 0xc), at<uint32_t>(r + 0x10), r[0x14]};
+        if (n.quest >= 1000) return {};
+        if (n.place >= 1 && n.place <= 5 && n.item < kFirstNoItem && n.count >= 1 && n.count < 1000) out.push_back(n);
+    }
+    std::stable_sort(out.begin(), out.end(), [](const QuestNeed& a, const QuestNeed& b) {
+        return std::tuple(a.quest, a.step, a.place) < std::tuple(b.quest, b.step, b.place);
+    });
+    return out;
+}
+
+std::string need_name(const QuestNeed& need, const std::map<uint32_t, std::string>& wordings, const std::string& item) {
+    const auto w = wordings.find(need.text);
+    if (need.text <= 1 || w == wordings.end()) return item;
+    std::string s = w->second.substr(0, w->second.find('<'));  // "Stamps: <ENEMY_NUM>/<REQ_NUM>"
+    static const std::string kWide = "\xef\xbc\x9a";  // the colon of Japanese and Chinese
+    for (;;) {
+        if (s.size() >= 3 && s.compare(s.size() - 3, 3, kWide) == 0) s.resize(s.size() - 3);
+        else if (!s.empty() && std::strchr(" :(\n\r\t", s.back())) s.pop_back();
+        else break;
+    }
+    return s.empty() ? item : s;
 }
 
 std::vector<IdList> find_id_lists(const std::vector<Range>& ranges, const std::vector<uint32_t>& ids, size_t limit) {

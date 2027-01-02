@@ -29,6 +29,7 @@ int main() {
     check(t.press(kUp | kRight, true) == 0 && t.taken == (kUp | kRight), "two at once do nothing");
 
     check(kDistances[kGames] == 1.0f, "it starts with the game's distance");
+    check(kSteps == 3 && step(0, false) == kGames && step(kSteps - 1, true) == kGames, "one press from near or far is the game's distance");
     int at = kGames, n = 0;
     while (step(at, true) != at) at = step(at, true), n++;
     check(at == 0 && n == kGames, "closer, to the first");
@@ -37,5 +38,7 @@ int main() {
 
     const auto nothing = [](uint64_t) { return 0u; };
     check(!fire_code_known(nothing) && !camera_code_known(nothing), "other code is not hooked");
+    check(own_distance(0x5584c0) && own_distance(0x558a44), "the steps count behind the player and with a locked target");
+    check(!own_distance(0x55b45c) && !own_distance(0x55b3ec), "not where the distance is taken from where the camera is");
     return g_failed != 0;
 }

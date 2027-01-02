@@ -27,9 +27,9 @@ struct Taker {
     }
 };
 
-// The camera's distance as a multiple of the game's.
-constexpr float kDistances[] = {0.6f, 0.8f, 1.0f, 1.25f, 1.55f, 1.9f};
-constexpr int kSteps = int(sizeof kDistances / sizeof kDistances[0]), kGames = 2;
+// The camera's distance as a multiple of the game's: near, the game's own and far. Few, so that the way back is never a guess.
+constexpr float kDistances[] = {0.65f, 1.0f, 1.6f};
+constexpr int kSteps = int(sizeof kDistances / sizeof kDistances[0]), kGames = 1;
 constexpr int step(int at, bool closer) {
     const int to = at + (closer ? -1 : 1);
     return to < 0 || to >= kSteps ? at : to;
@@ -38,6 +38,10 @@ constexpr int step(int at, bool closer) {
 // Whether the game's code for these is that of update 1.0.3. `word` gives the instruction at an offset of the main module.
 bool fire_code_known(const std::function<uint32_t(uint64_t)>& word);
 bool camera_code_known(const std::function<uint32_t(uint64_t)>& word);
+
+// Whether a call that places the camera, by where in the main module it returns to, gives a distance of its own. Others
+// start from how far the camera is already, where a factor would add up, or show one thing from a set place.
+bool own_distance(uint64_t back);
 
 void install(uint64_t base, const std::function<uint32_t(uint64_t)>& word);  // once, before the game starts
 void tick();  // on the game's thread, in each frame of play

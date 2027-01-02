@@ -40,6 +40,10 @@ int main() {
     check(t.size() == 1 && t[0].run == 512 && t[0].used == 57, "many items, one table");
     check(read_slots(t.at(0).address)[3].count == 7, "their counts");
 
+    // Without the shape a scan looks for, as the prologue's: what the game itself takes for an item.
+    check(slot_held({0, 0, 3}) && slot_held({160, 0x00030000, 1}) && slot_held({5, kSlotUsed, 99}), "items whatever the other word is");
+    check(!slot_held({kNone, kNone, 0}) && !slot_held({kNone, kSlotUsed, 1}) && !slot_held({0, 0, 0}) && !slot_held({5, kSlotUsed, kNone}), "no items");
+
     // Unmapped pages in the middle.
     munmap(m + (40 << 20), 1 << 16);
     check(find_item_tables(all).size() == 1, "a hole in the memory does not matter");
@@ -140,6 +144,12 @@ int main() {
         {"PAUSE_QUEST_NAME_q020_US", "b"}, {"PAUSE_QUEST_NAME_q110", "c"}, {"PAUSE_QUEST_HELP_q111", "d"}}}};
     auto titles = item_titles(keys);
     check(titles.size() == 2 && titles[1] == "Medium Recovery" && titles[700] == "Letter for Jean-Paul", "items' names by number");
+    const std::vector<TextTable> others = {{1, {{"CORE_FISH_03", "Killifish"}, {"CORE_FISH_HELP_03", "Caught in a river."}, {"CORE_FISH_50", "Last"},
+        {"CORE_FISH_51", "None"}, {"CORE_ITEM_NAME_003", "Large Recovery"}, {"CORE_WP_NAME_1070", "Virtuous Contract"}, {"CORE_WP_NAME_00f0", "By its model"}}}};
+    titles = item_titles(others);
+    check(titles.size() == 3 && titles[8003] == "Killifish" && titles[8050] == "Last" && titles[3] == "Large Recovery", "the fish's names");
+    titles = weapon_titles(others);
+    check(titles.size() == 2 && titles[1070] == "Virtuous Contract" && titles[1875] == "By its model", "the weapons' names");
     check(quest_numbers(keys) == std::vector<uint32_t>{20, 110}, "quests' numbers");
     const std::vector<uint32_t> ids = {20, 31, 32, 40, 70, 71, 72, 85, 90, 91, 92};
     std::memset(m + (60 << 20), 0, 1 << 20);
@@ -180,6 +190,58 @@ int main() {
                   quest_help(texts, 770, quest_state(1)) == "Two" && quest_help(texts, 770, quest_state(4)) == "End",
               "a quest to report is still active");
         check(quest_state(kNone).kind == QuestState::kNotShown && quest_state(0).kind == QuestState::kNotShown, "quests not accepted");
+        {  // How the quests are in this playthrough.
+            uint8_t* at = ro + 262144;
+            const uint64_t address = base + (62 << 20) + 262144;
+            auto word = [&](uint32_t where, uint64_t v) { std::memcpy(at + where, &v, 8); };
+            auto text = [&](uint32_t where, const char* s) { word(where + 0x28, address + where + 0x38), std::strcpy(reinterpret_cast<char*>(at + where + 0x38), s); return address + where; };
+            word(0, address + 0x100), word(8, 3);
+            word(0x100, text(0x400, "Route")), word(0x108, text(0x500, "B"));
+            word(0x120, text(0x600, "q091")), word(0x128, text(0x700, "RUN_2"));
+            word(0x140, text(0x800, "q410_END_1"));
+            std::vector<std::pair<std::string, std::string>> story;
+            check(story_list(address, story) && story.size() == 2 && story[0] == std::pair<std::string, std::string>{"q091", "RUN_2"} && story[1].second.empty(), "quests of this playthrough");
+            word(8, 0);
+            check(!story_list(address, story) && story.empty(), "no quests before a game is loaded");
+            const uint32_t parts = 0x1000;  // two quests, the second with one that is finished later
+            const int32_t later[] = {1, 0, 0, 0, 4, -1, 0, 0}, number[] = {120, 770};
+            word(parts, address + parts + 0x100), word(parts + 8, 2);
+            for (int k = 0; k < 2; k++) std::memcpy(at + parts + 0x100 + k * 0x208, &number[k], 4);
+            word(parts + 0x308 + 0x10, address + parts + 0x308 + 0x28), word(parts + 0x308 + 0x18, 2), std::memcpy(at + parts + 0x308 + 0x28, later, sizeof later);
+            const QuestParts p120 = quest_parts(address + parts, 120), p770 = quest_parts(address + parts, 770);
+            check(p120.known && !p120.fin && !p120.end && p770.known && p770.fin && !p770.end && !quest_parts(address + parts, 5).known, "what follows when a quest is done");
+            auto is = [&](const char* now, uint32_t saved, QuestState::Kind kind, uint32_t step, bool fin = false, QuestParts p = {}) {
+                const QuestState s = menu_state(770, now, saved, fin, p);
+                return s.kind == kind && s.step == step;
+            };
+            // A new route: none of what the save says is active unless the story has it.
+            check(is("", 104, QuestState::kNotShown, 0) && is("REQ", 1, QuestState::kNotShown, 0) && is("RUN_9", 109, QuestState::kRunning, 9) &&
+                      is("CLR", 1, QuestState::kRunning, QuestState::kToReport) && is("FAIL_1", 201, QuestState::kFailed, 1), "active as in the menu");
+            check(is("BREAK", 104, QuestState::kBroken, 104) && is("BREAK", kNone, QuestState::kNotShown, 0) && is("BREAK", 2, QuestState::kDone, 2) &&
+                      is("BREAK", 2, QuestState::kBroken, 2, true, p770) && is("BREAK", 4, QuestState::kDone, 4, true, p770), "lost quests");
+            check(is("DONE", 2, QuestState::kDone, 2) && is("DONE", 2, QuestState::kRunning, QuestState::kDoneSoFar, true, p770) && is("DONE", 2, QuestState::kDone, 2, true, p120) &&
+                      is("DONE", 2, QuestState::kDone, 2, false, p770) && is("FIN", 4, QuestState::kDone, 4, true, p770) && is("END", 3, QuestState::kDone, 3), "done, or only so far");
+            check(quest_help(texts, 770, {QuestState::kRunning, QuestState::kDoneSoFar}) == "Done" && quest_help(texts, 120, {QuestState::kBroken, 101}) == "Go", "their texts");
+        }
+        {  // What the steps ask for, as in the game's file.
+            uint8_t* file = ro + 131072;
+            const uint32_t from = 0x18, count = 4;
+            std::memcpy(file + 8, &from, 4), std::memcpy(file + 16, &count, 4);
+            auto put = [&](int k, uint16_t quest, uint8_t step, uint8_t place, uint32_t item, uint32_t need, uint8_t text) {
+                uint8_t* r = file + from + k * 0x18;
+                std::memcpy(r, &quest, 2), r[2] = step, r[8] = place, std::memcpy(r + 12, &item, 4), std::memcpy(r + 16, &need, 4), r[20] = text;
+            };
+            put(0, 770, 1, 1, 582, 4, 1), put(1, 560, 1, 2, 525, 5, 1), put(2, 560, 1, 1, 520, 5, 1), put(3, 330, 1, 1, 0xffffffff, 3, 2);
+            const uint64_t address = base + (62 << 20) + 131072;
+            const auto needs = quest_needs(address);
+            check(needs.size() == 3 && needs[0].item == 520 && needs[1].item == 525 && needs[2].quest == 770 && needs[2].count == 4 && needs[2].step == 1,
+                  "what quests ask for, by line");
+            put(0, 7700, 1, 1, 582, 4, 1);
+            check(quest_needs(address).empty() && quest_needs(0).empty(), "nothing from another table");
+            const std::map<uint32_t, std::string> wordings = {{1, "<ITEM_NAME> <ITEM_NUM>/<REQ_NUM>"}, {3, "Stamps: <ENEMY_NUM>/<REQ_NUM>"}, {4, "<ENEMY_NUM>/<REQ_NUM>"}, {5, "スタンプ：<ENEMY_NUM>"}};
+            auto said = [&](uint32_t text) { return need_name({1, 1, 1, 5, 1, text}, wordings, "Gear"); };
+            check(said(1) == "Gear" && said(3) == "Stamps" && said(4) == "Gear" && said(5) == "スタンプ" && said(9) == "Gear", "how it is worded");
+        }
         const char16_t* rows[] = {u"Q1/RUN_1", u"One", u"Q1/DONE", u"Two", u"Q2/RUN_1", u"Three", u"Q2/DONE", u"Four"};
         uint8_t* w = ro + 65536;
         for (const char16_t* s : rows) {

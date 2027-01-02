@@ -25,6 +25,7 @@
 #include <nx/runtime.h>
 
 #include "vk_bridge.h"  // Vulkan headers without prototypes; the dispatch table is vk_gen.h
+#include "nvn_texel_queue.h"
 
 namespace nx::nvn {
 
@@ -281,6 +282,7 @@ struct Texture : Object {
         std::vector<uint8_t> data;  // rows of whole blocks, tightly packed
     };
     std::vector<TexelWrite> writes;  // under objects_lock()
+    size_t writes_look = kTexelQueueLook;  // the same: when `writes` is looked through (nvn_texel_queue.h)
     // Whether `writes` holds anything: set and cleared with it, under objects_lock() alone, and read without the lock
     // (every sampled texture of every replayed draw asks; docs/nvn/PERF-PLAN.md).
     std::atomic<bool> has_writes{false};
@@ -516,6 +518,7 @@ int perf_map_rate();             // NX_MAP_RATE: how often a second screen's map
 bool perf_keep_uploads();        // NX_KEEP_UPLOADS (nvn_kept_uploads.cpp)
 bool perf_show_less();           // NX_SHOW_LESS (nvn_skip_hidden.cpp)
 int perf_skip_hidden();          // NX_SKIP_HIDDEN: 0, 1, or 2 with the shadow maps
+bool perf_less_waiting();        // NX_PASS_BARRIER_NARROW (nvn_draw.cpp)
 bool perf_clears_v2();           // NX_CLEARS_V2 (nvn_clears.cpp)
 bool perf_trail_off();           // no hang diagnosis for now (nvn_gpu_trail.cpp)
 bool perf_keep_trusted();        // NX_KEEP_UPLOADS=2

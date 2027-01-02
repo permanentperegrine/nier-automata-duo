@@ -31,6 +31,12 @@ final class Live {
 
     private static native void sound(int sound);
 
+    private static native void earned();
+
+    private static native void menuTakesPad(boolean on);
+
+    private static native void screenWish(boolean on);
+
     private static native boolean paused();
 
     private static native boolean scene();
@@ -41,11 +47,17 @@ final class Live {
 
     private static native byte[] symbols();
 
+    private static native int[] trophy(int number, int[] size);
+
+    private static native boolean achievements(int[] out);
+
     private static native int minimap(int last, int[] pixels, int[] size);
 
     private static native int map(float[] quads, long[] ids);
 
     private static native int objectives(float[] out);
+
+    private static native boolean setMarker(boolean there, float x, float y);
 
     private static native int[] picture(long id, int times, int[] size);
 
@@ -126,6 +138,15 @@ final class Live {
     /** The menu's symbols for TabSymbols, null until the game has shown its minimap or its menu. From one thread at a time. */
     static byte[] menuSymbols() { return loaded ? symbols() : null; }
 
+    /** A picture for AchievementPictures out of the game's files, ARGB; null: none. -1 lets go of them all. From one thread at a time. */
+    static int[] trophyPicture(int number, int[] size) { return loaded ? trophy(number, size) : null; }
+
+    /**
+     * What the game did with its achievements in this session (achievement_record.h): bits of those unlocked (out[0] and out[1], the
+     * higher ones) and of those that it says are (out[2], out[3]), then its counters, -1: not known. False: nothing to tell.
+     */
+    static boolean achievementsNow(int[] out) { return loaded && achievements(out); }
+
     /** Has the game use one of the player's items; what became of it is in the next states. */
     static void useItem(int id) { if (loaded) use(id); }
 
@@ -150,6 +171,15 @@ final class Live {
     /** The same for choosing one. */
     static void soundConfirm() { if (loaded) sound(1); }
 
+    /** The sound for an achievement's popup. */
+    static void soundEarned() { if (loaded) earned(); }
+
+    /** Whether the controller is for the menu instead of the game: GameActivity.onPad then gets what is pressed. */
+    /** Whether the game's window asks for a refresh rate of its own (ScreenRate). */
+    static void wishScreen(boolean on) { if (loaded) screenWish(on); }
+
+    static void takePad(boolean on) { if (loaded) menuTakesPad(on); }
+
     /** Whether a held finger marks moments: only while one of the performance tests is on. */
     static boolean canMark() { return loaded && marking(); }
 
@@ -165,6 +195,9 @@ final class Live {
 
     /** The objectives on the map as it is now (MapObjectives), FLOATS each; how many there are. */
     static int objectivesNow(float[] out) { return loaded ? objectives(out) : 0; }
+
+    /** Has the game set its own marker, the one of its pause menu's map, at a place of the map, or remove it. False: it cannot. */
+    static boolean marker(boolean there, float x, float y) { return loaded && setMarker(there, x, y); }
 
     /** A line for nx.log, which the exported logs hold. */
     static void log(String line) { if (loaded) note(line); }
@@ -199,8 +232,8 @@ final class Live {
         static final int QUADS = 1500, FLOATS = 12;
 
         // MapQuad::Show in own_map.h. FAR: at the edge when its place is out of view; FAR_AREA: only then; AREA: a circle,
-        // without a picture of the game's.
-        static final int PLAIN = 0, FAR = 1, FAR_AREA = 2, AREA = 3;
+        // without a picture of the game's; MARKER: the player's, without one until the game has drawn it once.
+        static final int PLAIN = 0, FAR = 1, FAR_AREA = 2, AREA = 3, MARKER = 4;
 
         static final class Quad {
             android.graphics.Bitmap picture, sharp;  // sharp: the larger one, null while there is none
@@ -290,7 +323,10 @@ final class Live {
                     continue;
                 }
                 Picture p = find(ids[2 * k], quads[f + 8] >= 256 && quads[f + 9] >= 256, now);  // OwnMap::is_map
-                if (p == null) continue;
+                if (p == null) {
+                    if (quads[f + 11] == MARKER) out.add(quad(null, quads, f));
+                    continue;
+                }
                 Quad q = quad(p.small, quads, f);
                 sharp(q, p.large, quads, f);
                 float u = quads[f + 6] + q.halfWidth, v = quads[f + 7] + q.halfHeight;
@@ -321,6 +357,7 @@ final class Live {
             out.y = q[f + 5];
             out.halfWidth = q[f + 8] / 2;
             out.halfHeight = q[f + 9] / 2;
+            if (picture == null) return out;
             out.place.setValues(new float[] {q[f], q[f + 1], q[f + 2], q[f + 3], q[f + 4], q[f + 5], 0, 0, 1});
             out.place.preTranslate(q[f + 6], q[f + 7]);
             out.place.preScale(q[f + 8] / picture.getWidth(), q[f + 9] / picture.getHeight());
@@ -436,6 +473,7 @@ final class Live {
         String status = "", money;
         final List<String[]> items = new ArrayList<>();  // name, count, kind (SecondScreen.KINDS), id, "1" if usable; by kind
         final List<String[]> quests = new ArrayList<>();  // name, text, state (SecondScreen.QUESTS), number
+        final java.util.Map<String, List<String[]>> needs = new java.util.HashMap<>();  // what a quest's step asks for, by the quest's number: name, how many there are, how many it takes
         final java.util.Map<String, String> objectives = new java.util.HashMap<>();  // the quests with one on the map: number ("0": the story), name or ""
         final List<String[]> weapons = new ArrayList<>(), programs = new ArrayList<>();  // name, level, id
         final List<String[]> chips = new ArrayList<>();  // name, cost, "101": the loadouts that have it, id
@@ -451,6 +489,7 @@ final class Live {
             money = null;
             items.clear();
             quests.clear();
+            needs.clear();
             objectives.clear();
             weapons.clear();
             programs.clear();
@@ -468,7 +507,11 @@ final class Live {
                     items.add(new String[] {name(f[1], f[3]), f[2], f[4], f[1], f[5]});
                 else if (f[0].equals("quest") && f.length > 4)
                     quests.add(new String[] {f[3].isEmpty() ? numbered("Misión %s", "Quest %s", f[1]) : f[3], f[4], f[2], f[1]});
-                else if (f[0].equals("objective") && f.length > 2) objectives.put(f[1], f[2]);
+                else if (f[0].equals("need") && f.length > 5) {
+                    List<String[]> all = needs.get(f[1]);
+                    if (all == null) needs.put(f[1], all = new ArrayList<>());
+                    all.add(new String[] {name(f[2], f[5]), f[3], f[4]});
+                } else if (f[0].equals("objective") && f.length > 2) objectives.put(f[1], f[2]);
                 else if (f[0].equals("loadout") && f.length > 2) {
                     loadout = Integer.parseInt(f[1]);
                     loadouts = f[2];
