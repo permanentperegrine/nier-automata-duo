@@ -127,7 +127,8 @@ Seen look(CPU& c, uint64_t& player, uint64_t& other) {
     s.flying = (player && has_unit(player)) || (other && has_unit(other));
     const uint64_t state = buddy_state();
     s.known_state = state && std::strlen(text(state)) < sizeof g_state;
-    s.route_b = find_state([](const char*, const char* full) { return full == kRoute; }) != 0;
+    const auto on = [](const char* which) { return find_state([&](const char*, const char* full) { return !std::strcmp(full, which); }) != 0; };
+    s.own = own_of(on("Route/A"), on("ending_A"), on("Route/B"));
     if (g_at) s.since = g_frame.load(std::memory_order_relaxed) - g_at;
     if (player) s.player = ld<uint32_t>(player + kKind), s.doing = ld<uint32_t>(player + kDoing);
     if (player && other) {
