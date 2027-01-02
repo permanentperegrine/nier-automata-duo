@@ -5,11 +5,18 @@
 
 namespace nier::pair {
 
+const char* refusal_back(const Seen& s) {
+    if (s.hacking) return "hacking";
+    if (s.flying || (s.doing >= kFlight && s.doing < kFlightEnd)) return "a flight unit";
+    return nullptr;
+}
+
 const char* refusal(const Seen& s) {
     if (s.broken) return "something was not as expected before: off until the game is started again";
     if (!s.in_play) return "not in play";
     if (!s.player || !s.other) return "nobody walks along";
-    if (!who(s.player) || !who(s.other) || who(s.player) == who(s.other)) return "not two who can be exchanged";
+    if (!who(s.player) || !who(s.other) || who(s.player) == who(s.other)) return "only 2B and 9S can be exchanged";
+    if (const char* no = refusal_back(s)) return no;
     if (s.fight) return "a fight";
     if (!s.linked || s.mode != 1) return "the other one does not simply walk along";
     if (!s.known_state) return "the game has no note of who walks along";
@@ -50,6 +57,13 @@ bool code_known(const std::function<uint32_t(uint64_t)>& word) {
         {0x21bee8, 0x21bf54, 0xa8852f38b16e0e3eull},
         {0x21bd7c, 0x21bea4, 0xd000ccf3e73e13a8ull},
         {0x21b764, 0x21b8a8, 0x830898381a9b7995ull},
+        {0x21c590, 0x21c5b4, 0xe4ae70ad428992efull},  // for the scripts: into a flight unit
+        {0x21c5c4, 0x21c5e8, 0xf6144cb5c9905952ull},
+        {0x21c6ec, 0x21c72c, 0x55cf8f320e8785a2ull},
+        {0x21c9ac, 0x21c9c0, 0xb7b83ee0cb3bec46ull},
+        {0x224694, 0x2246bc, 0xb96491eef5630a88ull},  // getting into one, and where it is noted
+        {0x2a8fe4, 0x2a8ffc, 0x653e85a4798f52a7ull},  // leaving it
+        {0x638ff0, 0x639000, 0x7752cd6040364bcbull},  // the state of the hacking game
         {0x22097c, 0x220a60, 0xcb6b76493976c3a1ull},
     };
     return std::ranges::all_of(kPlaces, [&](const Place& p) {

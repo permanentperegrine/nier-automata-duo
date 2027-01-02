@@ -118,7 +118,8 @@ int main() {
           not_with([](Seen& t) { t.other = 0; }) && not_with([](Seen& t) { t.player = 0x10010; }) && not_with([](Seen& t) { t.other = 0x10203; }) &&
           not_with([](Seen& t) { t.mode = 4; }) && not_with([](Seen& t) { t.linked = false; }) && not_with([](Seen& t) { t.known_state = false; }) &&
           not_with([](Seen& t) { t.doing = 0x84; }) && not_with([](Seen& t) { t.apart = 31; }) && not_with([](Seen& t) { t.apart = 0.0f / 0.0f; }) &&
-          not_with([](Seen& t) { t.since = 3; }), "not when anything of that is missing");
+          not_with([](Seen& t) { t.since = 3; }) && not_with([](Seen& t) { t.hacking = true; }) && not_with([](Seen& t) { t.flying = true; }) &&
+          not_with([](Seen& t) { t.other = 0x10100; }) && not_with([](Seen& t) { t.player = 0x10100; }), "not when anything of that is missing");
     check(!code_known([](uint64_t) { return 0u; }), "other code is not touched");
 
     nx::st<uint64_t>(base() + 0x12d5c98 + 0x98, reinterpret_cast<uint64_t>(g_entries)), nx::st<uint64_t>(base() + 0x12d5c98 + 0xa0, 3);
@@ -144,7 +145,7 @@ int main() {
         game(0x853484, 77);
         check(!swapped(nine) && g_saved == std::string(own) + (nine ? " 9S" : " 2B") && g_passed == 77, "a save has the game's own two and state");
 
-        for (const uint64_t a : {0x88b590, 0x88e900, 0xd5df4, 0x21e31c, 0x21b5bc, 0x21c9c0, 0x21d47c, 0x21bee8, 0x21bd7c, 0x21b764, 0x22097c}) {
+        for (const uint64_t a : {0x88b590, 0x88e900, 0xd5df4, 0x21e31c, 0x21b5bc, 0x21c9c0, 0x21c590, 0x21c5c4, 0x21c6ec, 0x21c9ac, 0x21d47c, 0x21bee8, 0x21bd7c, 0x21b764, 0x22097c}) {
             wait(), frame(true);
             const bool was = swapped(nine);
             game(a, 5);
@@ -158,6 +159,34 @@ int main() {
         check(!swapped(nine) && g_passed == second, "setNpcFromBuddy gets the one who walks along");
         wait(), frame(true), game(0x21d6dc, at(g_npc));
         check(!swapped(nine) && g_passed == at(g_npc), "another is left as it is");
+
+        wait(), frame(true), game(0x21c9ac, second);
+        check(!swapped(nine) && g_passed == first, "a flight unit for the one played is for the one the game has played");
+        wait(), frame(true), game(0x21b5bc, first);
+        check(!swapped(nine) && g_passed == second, "and one for the other for the one who walks along");
+        wait(), frame(true), game(0x21bee8, at(g_b));
+        check(!swapped(nine) && g_passed == at(g_s), "a story step that is for 9S gets 9S");
+
+        nx::st<uint32_t>(base() + 0x16ad048, 1), wait(), frame(true);
+        check(!swapped(nine), "no exchange in the hacking game");
+        nx::st<uint32_t>(base() + 0x16ad048, 0), wait(), frame(true), wait();
+        nx::st<uint32_t>(base() + 0x16ad048, 1), g_event = true, frame(), g_event = false, frame(true);
+        if (nine) check(!swapped(nine) && state() == own, "it starts while 2B is played in 9S's place: back");
+        else check(swapped(nine), "9S hacks in 2B's place: 9S stays until it is over, whatever is pressed");
+        nx::st<uint32_t>(base() + 0x16ad048, 0), wait(), frame(!nine);
+        check(!swapped(nine) && state() == own, "after it the button works again");
+
+        nx::st<uint32_t>(second + 0x15b34, 7), wait(), frame(true);
+        check(!swapped(nine), "no exchange when one of them has a flight unit");
+        nx::st<uint32_t>(second + 0x15b34, 0), wait(), frame(true), nx::st<uint32_t>(second + 0x15b30, 1), wait(), frame(true);
+        check(swapped(nine), "nor the way back in flight");
+        nx::st<uint32_t>(second + 0x15b30, 0), wait(), frame(true);
+        check(!swapped(nine), "but after it");
+
+        const uint64_t along = g_along;
+        g_along = 0, wait(), frame(true);
+        check(g_played == first, "nothing happens when nobody walks along");
+        g_along = along;
 
         std::vector<uint8_t> action(0x50);
         wait(), frame(true), game(0xbd524, at(action));

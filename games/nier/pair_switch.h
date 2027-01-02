@@ -13,14 +13,16 @@ struct CPU;
 
 namespace nier::pair {
 
-constexpr uint32_t k2B = 0x10000, kA2 = 0x10100, k9S = 0x10200;
-// Which of the three an object's kind is; 0: another, such as the one in a flight unit.
+constexpr uint32_t k2B = 0x10000, k9S = 0x10200;
+// Which of the two an object's kind is; 0: another.
 constexpr uint32_t who(uint32_t kind) {
-    return kind == k2B ? k2B : kind == kA2 || kind == 0x10101 ? kA2 : kind == k9S || kind == 0x10203 ? k9S : 0;
+    return kind == k2B ? k2B : kind == k9S || kind == 0x10203 ? k9S : 0;
 }
 
 struct Seen {
     bool in_play = false, fight = false, broken = false, known_state = false, linked = false;
+    bool hacking = false;            // the hacking game runs, or fades in or out
+    bool flying = false;             // one of the two has a flight unit
     uint32_t player = 0, other = 0;  // their kinds, 0: there is none
     uint32_t doing = 0;              // the played one's action
     uint32_t mode = 0;               // the other's: 1 walks along
@@ -28,10 +30,12 @@ struct Seen {
     uint64_t since = ~0ull;          // frames since the last exchange
 };
 constexpr uint32_t kOnFoot = 0x10;   // actions below: standing, walking, running and the like
+constexpr uint32_t kFlight = 0x70, kFlightEnd = 0xa0;  // those with a flight unit, or beside one
 constexpr float kFar = 30;
 constexpr uint64_t kPauseBetween = 45;
 // Why the two cannot be exchanged now; null: they can.
 const char* refusal(const Seen& s);
+const char* refusal_back(const Seen& s);  // the same for the way back with the button
 
 #if !defined(NX_PUBLIC)
 bool code_known(const std::function<uint32_t(uint64_t)>& word);

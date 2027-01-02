@@ -24,16 +24,17 @@ using namespace nx;
 // The game's functions.
 constexpr uint64_t kExchange = 0x6043a0, kPlayer = 0x5f5be0, kOther = 0x5fc430, kAddState = 0x2c1d0, kName = 0x60770;
 // The game's data: its states, such as Buddy/9S, in a list of entries; the names they are made of; whether there is a fight
-// (0: there is, 1: it was just won, -1: there is none).
-constexpr uint64_t kStates = 0x12d5c98, kNames = 0x12cd0e0, kFight = 0x1682348;
+// (0: there is, 1: it was just won, -1: there is none);
+// the state of the hacking game (0: there is none).
+constexpr uint64_t kStates = 0x12d5c98, kNames = 0x12cd0e0, kFight = 0x1682348, kHacking = 0x16ad048;
 constexpr uint32_t kEntries = 0x98, kCount = 0xa0, kEntry = 0x20;    // in the list
 constexpr uint32_t kGroup = 0, kFull = 0x10;                         // in an entry: names
 constexpr uint32_t kHash = 0x20, kText = 0x38;                       // in a name
 // In a character's object.
-constexpr uint32_t kAt = 0x50, kFlags = 0x5a4, kKind = 0x5c8, kDoing = 0x684, kPlayed = 0x10b34, kMode = 0x16458;
+constexpr uint32_t kAt = 0x50, kFlags = 0x5a4, kKind = 0x5c8, kDoing = 0x684, kPlayed = 0x10b34, kFlies = 0x15b30, kUnit = 0x15b34, kMode = 0x16458;
 constexpr uint32_t kWalksAlong = 1;  // a flag
 
-enum class Fix { kNone, kPlayer, kOther };  // whom a script means after the two are back
+enum class Fix { kNone, kPlayer, kOther, kRole, k2B, k9S };  // whom a script means after the two are back; kRole: as before, the one played or the one along
 constexpr int kLoad = 1, kAction = 19, kStart = 20;  // in the list of them
 struct Hook {
     uint64_t at;
@@ -70,7 +71,7 @@ struct Aside {
 };
 
 const char* name_of(uint32_t kind) {
-    return who(kind) == k2B ? "2B" : who(kind) == kA2 ? "A2" : who(kind) == k9S ? "9S" : "another";
+    return who(kind) == k2B ? "2B" : who(kind) == k9S ? "9S" : "another";
 }
 
 // For the menu beside the game.
@@ -100,12 +101,16 @@ void restore_state(CPU& c) {
     log("pair: the state is %s again", text(buddy_state()));
 }
 
+bool has_unit(uint64_t one) { return ld<uint32_t>(one + kFlies) || ld<uint32_t>(one + kUnit); }
+
 Seen look(CPU& c, uint64_t& player, uint64_t& other) {
     Seen s;
     player = run(c, kPlayer), other = run(c, kOther);
     s.in_play = use::in_play() && use::player_present();
     s.fight = ld<int32_t>(g_base + kFight) == 0;
     s.broken = g_broken;
+    s.hacking = ld<uint32_t>(g_base + kHacking) != 0;
+    s.flying = (player && has_unit(player)) || (other && has_unit(other));
     const uint64_t state = buddy_state();
     s.known_state = state && std::strlen(text(state)) < sizeof g_state;
     if (g_at) s.since = g_frame.load(std::memory_order_relaxed) - g_at;
@@ -122,8 +127,8 @@ Seen look(CPU& c, uint64_t& player, uint64_t& other) {
 
 void describe(const char* when, const Seen& s) {
     const uint64_t state = buddy_state();
-    log("pair: %s: %s (%x, doing %x) with %s (%x, mode %u, %s, %.1f away), %s, fight %d", when, name_of(s.player), s.player, s.doing, name_of(s.other),
-        s.other, s.mode, s.linked ? "linked" : "not linked", double(s.apart), text(state), ld<int32_t>(g_base + kFight));
+    log("pair: %s: %s (%x, doing %x) with %s (%x, mode %u, %s, %.1f away), %s, fight %d%s%s", when, name_of(s.player), s.player, s.doing, name_of(s.other),
+        s.other, s.mode, s.linked ? "linked" : "not linked", double(s.apart), text(state), ld<int32_t>(g_base + kFight), s.hacking ? ", hacking" : "", s.flying ? ", a flight unit" : "");
 }
 
 // The game's exchange, and whether it did what it does. `player` and `other` are those from before.
@@ -159,13 +164,26 @@ void back(CPU& c, const char* why, bool all_ends = false) {
 }
 
 Hook& hook(int n);
+
+uint64_t meant(Fix fix, uint64_t given) {
+    const auto is = [&](uint32_t which) { return who(ld<uint32_t>(g_first + kKind)) == which ? g_first : g_second; };
+    switch (fix) {
+        case Fix::kPlayer: return g_first;
+        case Fix::kOther: return g_second;
+        case Fix::kRole: return given == g_second ? g_first : g_second;
+        case Fix::k2B: return is(k2B);
+        case Fix::k9S: return is(k9S);
+        default: return given;
+    }
+}
+
 template <int N>
 void before(CPU& c) {
     Hook& h = hook(N);
     if (g_away && !g_within) {
         back(c, h.what, N == kLoad);
         if (h.fix != Fix::kNone && (c.x[0] == g_first || c.x[0] == g_second) && !g_away)
-            c.x[0] = h.fix == Fix::kPlayer ? g_first : g_second;
+            c.x[0] = meant(h.fix, c.x[0]);
     }
     call(c, h.original);
 }
@@ -187,15 +205,19 @@ Hook g_hooks[] = {
     {0x21b38c, "setBuddyFromNpc", Fix::kOther, before<9>, 0},
     {0x21b4dc, "setNpcFromBuddy", Fix::kOther, before<10>, 0},
     {0x21e31c, "destroyBuddy", Fix::kNone, before<11>, 0},
-    {0x21b5bc, "setBuddyFlightUnit", Fix::kNone, before<12>, 0},
-    {0x21c9c0, "startPhaseEventFlightUnit", Fix::kNone, before<13>, 0},
-    {0x21d47c, "setHackingLocation", Fix::kNone, before<14>, 0},
-    {0x21bee8, "start9SEveHacking", Fix::kNone, before<15>, 0},
-    {0x21bd7c, "set9sBreak", Fix::kNone, before<16>, 0},
-    {0x21b764, "set2BBreak", Fix::kNone, before<17>, 0},
+    {0x21b5bc, "setBuddyFlightUnit", Fix::kRole, before<12>, 0},
+    {0x21c9c0, "startPhaseEventFlightUnit", Fix::kRole, before<13>, 0},
+    {0x21d47c, "setHackingLocation", Fix::k9S, before<14>, 0},
+    {0x21bee8, "start9SEveHacking", Fix::k9S, before<15>, 0},
+    {0x21bd7c, "set9sBreak", Fix::k9S, before<16>, 0},
+    {0x21b764, "set2BBreak", Fix::k2B, before<17>, 0},
     {0x22097c, "setBattleWait", Fix::kNone, before<18>, 0},
     {0xbd524, "the exchange of the story", Fix::kNone, action_hook, 0},
     {0x602b30, "the start of the play", Fix::kNone, start_hook, 0},
+    {0x21c590, "a flight unit", Fix::kRole, before<21>, 0},
+    {0x21c5c4, "a flight unit (2)", Fix::kRole, before<22>, 0},
+    {0x21c6ec, "a flight unit (3)", Fix::kRole, before<23>, 0},
+    {0x21c9ac, "startPhaseEventFlightUnitNoWep", Fix::kRole, before<24>, 0},
 };
 Hook& hook(int n) { return g_hooks[n]; }
 
@@ -262,7 +284,11 @@ void tick(CPU& c) {
     g_thread = std::this_thread::get_id();
     if (g_away) {
         uint32_t flags[2];
-        if (use::in_event(flags)) back(c, "an event");
+        const bool hacking = ld<uint32_t>(g_base + kHacking) != 0;
+        const bool nine_s = who(ld<uint32_t>(g_second + kKind)) == k9S;
+        // 9S can hack while 2B is the story's; then nothing is changed until that is over.
+        if (hacking && !nine_s) back(c, "hacking that is not for 2B");
+        else if (!hacking && use::in_event(flags)) back(c, "an event");
         else {
             Aside aside(c);
             const uint64_t player = run(c, kPlayer), other = run(c, kOther);
@@ -270,8 +296,15 @@ void tick(CPU& c) {
         }
     }
     if (!g_wanted.exchange(false)) return;
-    if (g_away) return back(c, "the button");
     Aside aside(c);
+    if (g_away) {
+        uint64_t player, other;
+        const Seen s = look(c, player, other);
+        const char* no = refusal_back(s);
+        if (!no) return back(c, "the button");
+        describe(no, s);
+        return tell((std::string("the last press did nothing: ") + no + ".").c_str());
+    }
     go(c);
 }
 
