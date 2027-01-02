@@ -190,6 +190,39 @@ int main() {
                   quest_help(texts, 770, quest_state(1)) == "Two" && quest_help(texts, 770, quest_state(4)) == "End",
               "a quest to report is still active");
         check(quest_state(kNone).kind == QuestState::kNotShown && quest_state(0).kind == QuestState::kNotShown, "quests not accepted");
+        {  // How the quests are in this playthrough.
+            uint8_t* at = ro + 262144;
+            const uint64_t address = base + (62 << 20) + 262144;
+            auto word = [&](uint32_t where, uint64_t v) { std::memcpy(at + where, &v, 8); };
+            auto text = [&](uint32_t where, const char* s) { word(where + 0x28, address + where + 0x38), std::strcpy(reinterpret_cast<char*>(at + where + 0x38), s); return address + where; };
+            word(0, address + 0x100), word(8, 3);
+            word(0x100, text(0x400, "Route")), word(0x108, text(0x500, "B"));
+            word(0x120, text(0x600, "q091")), word(0x128, text(0x700, "RUN_2"));
+            word(0x140, text(0x800, "q410_END_1"));
+            std::vector<std::pair<std::string, std::string>> story;
+            check(story_list(address, story) && story.size() == 2 && story[0] == std::pair<std::string, std::string>{"q091", "RUN_2"} && story[1].second.empty(), "quests of this playthrough");
+            word(8, 0);
+            check(!story_list(address, story) && story.empty(), "no quests before a game is loaded");
+            const uint32_t parts = 0x1000;  // two quests, the second with one that is finished later
+            const int32_t later[] = {1, 0, 0, 0, 4, -1, 0, 0}, number[] = {120, 770};
+            word(parts, address + parts + 0x100), word(parts + 8, 2);
+            for (int k = 0; k < 2; k++) std::memcpy(at + parts + 0x100 + k * 0x208, &number[k], 4);
+            word(parts + 0x308 + 0x10, address + parts + 0x308 + 0x28), word(parts + 0x308 + 0x18, 2), std::memcpy(at + parts + 0x308 + 0x28, later, sizeof later);
+            const QuestParts p120 = quest_parts(address + parts, 120), p770 = quest_parts(address + parts, 770);
+            check(p120.known && !p120.fin && !p120.end && p770.known && p770.fin && !p770.end && !quest_parts(address + parts, 5).known, "what follows when a quest is done");
+            auto is = [&](const char* now, uint32_t saved, QuestState::Kind kind, uint32_t step, bool fin = false, QuestParts p = {}) {
+                const QuestState s = menu_state(770, now, saved, fin, p);
+                return s.kind == kind && s.step == step;
+            };
+            // A new route: none of what the save says is active unless the story has it.
+            check(is("", 104, QuestState::kNotShown, 0) && is("REQ", 1, QuestState::kNotShown, 0) && is("RUN_9", 109, QuestState::kRunning, 9) &&
+                      is("CLR", 1, QuestState::kRunning, QuestState::kToReport) && is("FAIL_1", 201, QuestState::kFailed, 1), "active as in the menu");
+            check(is("BREAK", 104, QuestState::kBroken, 104) && is("BREAK", kNone, QuestState::kNotShown, 0) && is("BREAK", 2, QuestState::kDone, 2) &&
+                      is("BREAK", 2, QuestState::kBroken, 2, true, p770) && is("BREAK", 4, QuestState::kDone, 4, true, p770), "lost quests");
+            check(is("DONE", 2, QuestState::kDone, 2) && is("DONE", 2, QuestState::kRunning, QuestState::kDoneSoFar, true, p770) && is("DONE", 2, QuestState::kDone, 2, true, p120) &&
+                      is("DONE", 2, QuestState::kDone, 2, false, p770) && is("FIN", 4, QuestState::kDone, 4, true, p770) && is("END", 3, QuestState::kDone, 3), "done, or only so far");
+            check(quest_help(texts, 770, {QuestState::kRunning, QuestState::kDoneSoFar}) == "Done" && quest_help(texts, 120, {QuestState::kBroken, 101}) == "Go", "their texts");
+        }
         {  // What the steps ask for, as in the game's file.
             uint8_t* file = ro + 131072;
             const uint32_t from = 0x18, count = 4;

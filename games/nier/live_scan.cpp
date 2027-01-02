@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <tuple>
 
@@ -499,6 +500,67 @@ QuestState quest_state(uint32_t value) {
     return {};
 }
 
+bool story_list(uint64_t address, std::vector<std::pair<std::string, std::string>>& out) {
+    out.clear();
+    uint64_t head[2] = {}, after[2] = {};
+    if (!read_memory(address, head, sizeof head) || !head[0] || !head[1] || head[1] > 0x10000) return false;
+    std::vector<uint64_t> w(head[1] * 4);
+    if (!read_memory(head[0], w.data(), w.size() * 8)) return false;
+    const auto text = [](uint64_t object) {
+        char b[0x38 + 24] = {};  // its characters follow it, as a rule
+        if (!object || !read_memory(object, b, sizeof b - 1)) return std::string();
+        const uint64_t where = at<uint64_t>(reinterpret_cast<const uint8_t*>(b) + 0x28);
+        if (where != object + 0x38 && (!where || !read_memory(where, b + 0x38, 23))) return std::string();
+        return std::string(b + 0x38);
+    };
+    for (size_t k = 0; k < w.size(); k += 4) {
+        const std::string name = text(w[k]);
+        if (name.size() < 4 || name[0] != 'q') continue;
+        out.push_back({name, text(w[k + 1])});
+    }
+    return read_memory(address, after, sizeof after) && std::equal(head, head + 2, after) && !out.empty();
+}
+
+QuestParts quest_parts(uint64_t address, uint32_t number) {
+    constexpr uint32_t kRecord = 0x208;
+    uint64_t head[2] = {};
+    QuestParts is;
+    if (!read_memory(address, head, sizeof head) || !head[0]) return is;
+    const uint32_t count = uint32_t(head[1]);
+    for (uint32_t k = 0; k < std::min(count, 256u); k++) {
+        uint8_t r[0x20] = {};
+        if (!read_memory(head[0] + uint64_t(k) * kRecord, r, sizeof r) || at<uint32_t>(r) != number) continue;
+        is.known = true;
+        std::vector<int32_t> parts(std::min<uint64_t>(at<uint64_t>(r + 0x18), 30) * 4);
+        if (parts.empty() || !read_memory(at<uint64_t>(r + 0x10), parts.data(), parts.size() * 4)) return is;
+        for (size_t p = 0; p < parts.size(); p += 4) is.end |= parts[p] == 3, is.fin |= parts[p] == 4 && parts[p + 1] == -1;
+        return is;
+    }
+    return is;
+}
+
+QuestState menu_state(uint32_t number, const std::string& now, uint32_t saved, bool fin, QuestParts parts) {
+    const auto after = [&](const char* start) {  // the number behind it, 0: another word
+        const size_t n = std::strlen(start);
+        return now.compare(0, n, start) == 0 ? uint32_t(std::strtoul(now.c_str() + n, nullptr, 10)) : 0;
+    };
+    const bool done_is_all = !parts.known || !fin || !(number == 32 || parts.end || parts.fin);
+    const bool end_is_all = !parts.known || !parts.fin;
+    if (now.empty() || now == "REQ" || (number == 250 && now == "REQ_2")) return {};
+    if (now == "CLR") return {QuestState::kRunning, QuestState::kToReport};
+    if (now == "DONE") return done_is_all ? QuestState{QuestState::kDone, 2} : QuestState{QuestState::kRunning, QuestState::kDoneSoFar};
+    if (now == "END") return end_is_all ? QuestState{QuestState::kDone, 3} : QuestState{QuestState::kRunning, QuestState::kDoneSoFar};
+    if (now == "FIN") return {QuestState::kDone, 4};
+    if (now == "FAIL") return {QuestState::kBroken, saved};
+    if (now == "BREAK") {  // what was done before counts
+        if (saved == 0xffffffff) return {};
+        if (saved == 4 || ((saved == 2 || saved == 3) && done_is_all)) return {QuestState::kDone, saved};
+        return {QuestState::kBroken, saved};
+    }
+    if (const uint32_t how = after("FAIL_")) return {QuestState::kFailed, how};
+    return {QuestState::kRunning, after("RUN_")};
+}
+
 std::map<std::string, std::string> quest_texts(const std::vector<TextTable>& tables) {
     static const std::string kKey = "PAUSE_QUEST_";
     std::map<std::string, std::string> out;
@@ -527,6 +589,11 @@ std::string quest_name(const std::map<std::string, std::string>& texts, uint32_t
 }
 
 std::string quest_help(const std::map<std::string, std::string>& texts, uint32_t number, QuestState state) {
+    if (state.kind == QuestState::kBroken) {
+        const QuestState before = quest_state(state.step);
+        return before.kind == QuestState::kNotShown ? "" : quest_help(texts, number, before);
+    }
+    if (state.kind == QuestState::kRunning && state.step == QuestState::kDoneSoFar) state = {QuestState::kDone, 2};
     std::string s;
     if (state.kind == QuestState::kRunning && state.step == QuestState::kToReport)
         s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/CLR", number);
@@ -535,6 +602,8 @@ std::string quest_help(const std::map<std::string, std::string>& texts, uint32_t
     if (state.kind == QuestState::kFailed) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/FAIL_%u", number, state.step);
     if (state.kind == QuestState::kDone) {
         if (state.step == 4) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/FIN", number);
+        if (state.step == 3 && state.ending) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u_END_%u", number, state.ending);
+        if (state.step == 3 && s.empty()) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/END", number);
         if (s.empty()) s = quest_text(texts, "PAUSE_QUEST_HELP_Q%03u/DONE", number);
     }
     return s;

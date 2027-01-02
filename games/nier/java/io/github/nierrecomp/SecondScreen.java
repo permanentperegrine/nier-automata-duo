@@ -443,7 +443,7 @@ final class SecondScreen extends Presentation {
                 t("CLAVE", "KEY ITEMS"), t("PECES", "FISH"), t("OTROS", "OTHER")};
 
         // The quests' states, after live_scan.h's QuestState, and the lists of them that the game's menu has.
-        static final int RUNNING = 1, FAILED = 2, DONE = 3;
+        static final int RUNNING = 1, FAILED = 2, DONE = 3, BROKEN = 4;
         final String[] QUESTS = {t("Misiones activas", "Active Quests"), t("Todas las misiones", "All Quests"), t("Misiones completadas", "Cleared Quests")};
         static final int ACTIVE = 0, ALL = 1, CLEARED = 2;
 
@@ -717,7 +717,7 @@ final class SecondScreen extends Presentation {
             text.setTextSize(3.6f * u);
             text.setLetterSpacing(0.04f);
             int list = shownList();
-            for (int state = RUNNING; state <= DONE; state++)
+            for (int state = RUNNING; state <= BROKEN; state++)
                 for (String[] q : live.quests) {
                     if (!q[2].equals(String.valueOf(state)) || !inList(state, list)) continue;
                     QuestRow row = new QuestRow();
@@ -735,14 +735,14 @@ final class SecondScreen extends Presentation {
             if (tab == 1) scroll = Math.max(0, Math.min(maxScroll(), scroll));
         }
 
-        // A failed quest is only among all of them: it is neither active nor cleared.
+        // As in the game's menu: a failed one can be tried again, one that is lost is only among all of them.
         private static boolean inList(int state, int list) {
-            return list == ALL || state == (list == ACTIVE ? RUNNING : DONE);
+            return list == ALL || (list == ACTIVE ? state == RUNNING || state == FAILED : state == DONE);
         }
 
         private boolean hasQuests(int list) {
             for (String[] q : live.quests)
-                for (int state = RUNNING; state <= DONE; state++)
+                for (int state = RUNNING; state <= BROKEN; state++)
                     if (q[2].equals(String.valueOf(state)) && inList(state, list)) return true;
             return false;
         }
@@ -1890,7 +1890,7 @@ final class SecondScreen extends Presentation {
                 if (y + row.height < itemsTop() || y > listBottom()) continue;
                 fill.setColor(BAR);
                 c.drawRect(4 * u, y, w - 4 * u, y + 6.8f * u, fill);
-                mark(c, row.state == RUNNING ? ACTIVE : row.state == DONE ? CLEARED : -1, 5.3f * u, y + 3.4f * u, INK);
+                mark(c, row.state == RUNNING || row.state == FAILED ? ACTIVE : row.state == DONE ? CLEARED : -1, 5.3f * u, y + 3.4f * u, INK);
                 text.setTextSize(4 * u);
                 text.setTextSize(4 * u * Math.min(1, (w - 16 * u) / text.measureText(row.name)));
                 c.drawText(row.name, 10 * u, y + 4.8f * u, text);

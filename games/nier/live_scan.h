@@ -144,14 +144,34 @@ std::vector<Quest> find_quests(Range read_only);
 // Where a quest's state is in the save-shaped block: the last places are another list's.
 constexpr uint32_t quest_state_offset(uint32_t place) { return (place < 66 ? 0x3840c : 0x38578) + 4 * place; }
 
-// What the game's quest menu makes of a state: 101.. the step it is at, 1 all of it done but not reported yet (still
-// active), 201.. how it failed, 2 to 4 done.
+// What the game's quest menu makes of a quest. kRunning and kFailed (it can be tried again) are the active ones; kBroken
+// can no longer be done in this playthrough, and is only among all quests.
 struct QuestState {
-    enum Kind { kNotShown, kRunning, kFailed, kDone } kind = kNotShown;
-    uint32_t step = 0;
-    static constexpr uint32_t kToReport = 100;  // the step of a running one after all others
+    enum Kind { kNotShown, kRunning, kFailed, kDone, kBroken } kind = kNotShown;
+    uint32_t step = 0;  // kDone: 2 to 4, as in the save; kBroken: what is in the save
+    uint32_t ending = 0;  // of a kDone with 3: which of two, when they have words of their own
+    static constexpr uint32_t kToReport = 100;   // the step of a running one after all others
+    static constexpr uint32_t kDoneSoFar = 101;  // done, but more of it follows later in the game
 };
+// From the save's number: 101.. the step it is at, 1 all of it done but not reported yet, 201.. how it failed, 2 to 4 done.
+// This is how far the player ever got, in any playthrough: a new route does not take it back.
 QuestState quest_state(uint32_t value);
+
+// How each quest is in this playthrough, which the quest menu goes by (main+194030): "REQ" not accepted, "RUN_3", "CLR" to
+// report, "DONE", "END", "FIN", "FAIL_1", "BREAK" lost. Lists of 32 bytes with a name ("q091") and its state.
+constexpr uint64_t kStoryNow = 0x12d5d30, kStoryKnown = 0x12d5d00;  // in the main module: as it is now, and all there can be
+constexpr uint64_t kQuestParts = 0x136ea28;                         // in the main module: what each quest has after it is done
+constexpr uint64_t kExtraContent = 0x191609c;                       // in the main module: not 0 with the extra quests
+constexpr bool is_extra_quest(uint32_t number) { return number == 85 || (number >= 90 && number <= 92) || number == 95; }
+// The names that start with "q" and their states, of the list whose place and length are at `address`. False when it is not
+// of the expected shape or changed meanwhile.
+bool story_list(uint64_t address, std::vector<std::pair<std::string, std::string>>& out);
+struct QuestParts {
+    bool known = false, end = false, fin = false;  // in the game's list; it has an END; it has a FIN
+};
+QuestParts quest_parts(uint64_t address, uint32_t number);
+// `fin`: there is a state "FIN" of this quest at all.
+QuestState menu_state(uint32_t number, const std::string& now, uint32_t saved, bool fin, QuestParts parts);
 
 // The rows PAUSE_QUEST_.. of the texts; the American wording (.._US) under the plain key when both exist.
 std::map<std::string, std::string> quest_texts(const std::vector<TextTable>& tables);

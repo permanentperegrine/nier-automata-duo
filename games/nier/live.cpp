@@ -277,6 +277,23 @@ void find_quest_needs() {
     g_quest_needs = std::move(needs);
 }
 
+// How the quests are in this playthrough, by name ("q091"); empty while it is not known.
+std::map<std::string, std::string> quests_now() {
+    std::vector<std::pair<std::string, std::string>> list;
+    if (!story_list(main_module()->base + kStoryNow, list)) return {};
+    return {list.begin(), list.end()};
+}
+
+// Those that have a "FIN" at all. The game's list of them does not change.
+const std::set<std::string>& quests_with_fin() {
+    static std::set<std::string> names;
+    std::vector<std::pair<std::string, std::string>> list;
+    if (names.empty() && story_list(main_module()->base + kStoryKnown, list))
+        for (const auto& [name, state] : list)
+            if (state == "FIN") names.insert(name);
+    return names;
+}
+
 void poll_quests() {
     find_quest_needs();
     static const std::vector<Quest> all = [] {
@@ -286,12 +303,37 @@ void poll_quests() {
     }();
     static std::vector<uint32_t> last;
     std::vector<uint32_t> now(all.size());
+    static std::map<uint32_t, std::string> last_story;
+    const auto story = quests_now();
+    static int how = -1;
+    if (g_players && how != int(!story.empty())) {
+        how = !story.empty();
+        log("live: quests %s; %zu can go on after they are done", how ? "as in this playthrough" : "only as in the save", quests_with_fin().size());
+    }
+    uint32_t extra = 1;
+    read_memory(main_module()->base + kExtraContent, &extra, 4);
     std::vector<std::pair<uint32_t, QuestState>> shown;
     for (size_t k = 0; k < all.size() && g_players; k++) {
         if (!read_memory(g_players - 0x30570 + quest_state_offset(all[k].place), &now[k], 4)) return;
         if (last.size() == now.size() ? now[k] != last[k] : now[k] != kNone)
             log("live: quest %03u: state %d", all[k].number, int(now[k]));
-        if (const QuestState s = quest_state(now[k]); s.kind != QuestState::kNotShown) shown.push_back({all[k].number, s});
+        QuestState s = quest_state(now[k]);
+        if (!story.empty()) {
+            const uint32_t number = all[k].number;
+            char name[8];
+            std::snprintf(name, sizeof name, "q%03u", number % 1000);
+            const auto is = story.find(name);
+            const std::string state = is == story.end() ? "" : is->second;
+            s = !extra && is_extra_quest(number) ? QuestState{} : menu_state(number, state, now[k], quests_with_fin().count(name), quest_parts(main_module()->base + kQuestParts, number));
+            if (s.kind == QuestState::kDone && s.step == 3)
+                for (uint32_t k = 1; k <= 2; k++)
+                    if (story.count(name + ("_END_" + std::to_string(k)))) s.ending = k;
+            if (std::string& before = last_story[number]; before != state) {
+                log("live: quest %03u: now %s, in the save %d: list %d, step %u", number, state.empty() ? "nothing" : state.c_str(), int(now[k]), int(s.kind), s.step);
+                before = state;
+            }
+        }
+        if (s.kind != QuestState::kNotShown) shown.push_back({all[k].number, s});
     }
     if (g_players) last = std::move(now);
     std::lock_guard lk(g_lock);
