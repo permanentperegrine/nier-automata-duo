@@ -561,7 +561,8 @@ public class Launcher extends Activity {
                     "Minus button (Back opens the game's shortcut menu. A swipe from the right edge still opens these settings)"}, 0));
         options.add(new Option("NX_DPAD", "Cruceta durante la partida", "D-pad while you play", new String[] {"0", "1"},
                 new String[] {"La del juego (normal)", "Cámara y disparo del pod (arriba: acerca la cámara; abajo: la aleja; derecha: el pod dispara sin parar, sí o no)"},
-                new String[] {"The game's (normal)", "Camera and pod fire (up: camera closer, down: further away, right: constant pod fire on or off)"}, 0));
+                new String[] {"The game's (normal)", "Camera and pod fire (up: camera closer, down: further away, right: constant pod fire on or off)"
+                    + (Release.PUBLIC ? "" : ". Test: left switches between 2B and 9S")}, 0));
         options.add(new Option("NX_TOUCH_SHOW", "Controles táctiles", "On-screen controls", new String[] {"1", "0"},
                 new String[] {"Activados", "Desactivados"}, new String[] {"On", "Off"}, 0));
         options.add(new Option("NX_TOUCH_HIDE", "Ocultar controles en pantalla", "Hide on-screen controls",
@@ -2505,7 +2506,7 @@ public class Launcher extends Activity {
         }
         // The second screen's recordings (live.cpp). They hold the game's code and texts, so never in the build for others, not
         // even those that another build left there.
-        for (String part : Release.PUBLIC ? new String[0] : new String[] {"nier-code.txt", "nier-progress.txt", "nier-probe.txt", "nier-pair-code.txt", "nier-pair.txt", "nier-achievements.txt"}) {
+        for (String part : Release.PUBLIC ? new String[0] : new String[] {"nier-code.txt", "nier-progress.txt", "nier-probe.txt", "nier-achievements.txt"}) {
             File probe = new File(dl, part);
             if (!probe.canRead()) continue;
             sb.append("\n=== ").append(part).append(probe.length() > PROBE_TAIL ? " (its last 8 MB)" : "").append(" ===\n");

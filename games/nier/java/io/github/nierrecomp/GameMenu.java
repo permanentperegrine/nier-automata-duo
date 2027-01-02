@@ -315,8 +315,7 @@ final class GameMenu extends FrameLayout {
         });
         list.addView(b, across(0, 0, 0, 0));
         list.addView(done, across(0, 0, 0, 4));
-        String pair = Release.PUBLIC ? "" : pairState();
-        if (!pair.isEmpty()) list.addView(MenuLook.text(getContext(), pair, 12, INK), across(0, 0, 0, 4));
+        if (!Release.PUBLIC) list.addView(MenuLook.text(getContext(), switchState(), 12, INK), across(0, 0, 0, 4));
         if (!Release.PUBLIC) list.addView(MenuLook.text(getContext(), achievementState(), 12, INK), across(0, 0, 0, 4));
         if (Release.PUBLIC) return;
         MenuLook.Bar s = new MenuLook.Bar(getContext(), MenuLook.Bar.BUTTON, 14, 32);
@@ -343,24 +342,15 @@ final class GameMenu extends FrameLayout {
                 + (n[1].startsWith("-") ? "?" : n[1]) + t(" de 47.", " of 47 are unlocked.");
     }
 
-    // What the recording of the two characters has so far (pair_record.cpp).
-    private String pairState() {
-        String s = "";
-        try (java.io.FileReader r = new java.io.FileReader(new java.io.File(Launcher.dataDir(), "pair_state2.txt"))) {
-            char[] b = new char[4];
-            if (r.read(b) == 4) s = new String(b);
+    // What came of the last press of the button that changes the character (pair_switch.cpp).
+    private String switchState() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(new java.io.File(Launcher.dataDir(), "switch_state.txt")))) {
+            String line = r.readLine();
+            if (line != null) return "Character switch test: " + line;
         } catch (java.io.IOException e) {
-            return t("Grabación de los personajes: aún nada.", "Character recording: nothing yet.");
+            // not yet
         }
-        if (s.equals("1111")) return t("Grabación de los personajes: completa. Ya puedes exportar los registros.", "Character recording: complete. You can export the logs now.");
-        String[] es = {"el código", "los dos juntos", "una partida guardada", "una escena"}, en = {"the code", "the two together", "a save", "a scene"};
-        StringBuilder has = new StringBuilder(), lacks = new StringBuilder();
-        for (int k = 0; k < 4 && s.length() == 4; k++) {
-            StringBuilder to = s.charAt(k) == '1' ? has : lacks;
-            to.append(to.length() == 0 ? "" : ", ").append(t(es[k], en[k]));
-        }
-        return t("Grabación de los personajes. Tiene: ", "Character recording. Has: ") + (has.length() == 0 ? t("nada", "nothing") : has) + ". "
-                + t("Falta: ", "Still needs: ") + lacks + ".";
+        return "Character switch test: not ready.";
     }
 
     private void pickTest(int mode) {

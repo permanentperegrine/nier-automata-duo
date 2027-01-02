@@ -11,6 +11,7 @@
 #include "gear_use.h"
 #include "live_scan.h"
 #include "marker_quest.h"
+#include "pair_switch.h"
 #include "platform.h"
 
 namespace nier::use {
@@ -68,6 +69,9 @@ void tick_hook(CPU& c) {
         g_who.store(player, std::memory_order_relaxed);
         release_pod_button();
         dpad::tick();
+#if !defined(NX_PUBLIC)
+        pair::tick(c);
+#endif
         const bool there = player != 0;
         if (there && frame % 60 == 0) watch_pods(c);
         if (there && frame % 60 == 30) watch_markers(c);
@@ -137,6 +141,9 @@ void install() {
     log("live: items can be used from the panel (use main+%llx, tick main+%llx)", (unsigned long long)code.use, (unsigned long long)code.tick);
     install_gear(m->base, word);
     install_markers(m->base, word);
+#if !defined(NX_PUBLIC)
+    pair::install(m->base, word);
+#endif
     dpad::install(m->base, word);
 }
 

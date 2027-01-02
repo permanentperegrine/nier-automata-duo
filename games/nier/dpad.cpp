@@ -7,6 +7,7 @@
 
 #include "gear_use.h"
 #include "item_use.h"
+#include "pair_switch.h"
 #include "nvn/nvn_live_settings.h"
 #include "platform.h"
 
@@ -94,6 +95,9 @@ uint64_t filter(uint64_t buttons) {
             log("dpad: camera distance x%.2f", double(kDistances[to]));
         }
     }
+#if !defined(NX_PUBLIC)
+    else if (pressed == plat::kLeft) pair::request();
+#endif
     return buttons & ~taker.taken;
 }
 
@@ -108,7 +112,11 @@ void install(uint64_t base, const std::function<uint32_t(uint64_t)>& word) {
     }
     log("dpad: the pod's fire %s, the camera's distance %s", g_asks_camera ? "can be kept on" : "cannot be kept on",
         g_follow ? "can be changed" : "cannot be changed");
-    if (g_asks_camera || g_follow) plat::set_pad_filter(filter);
+    bool any = g_asks_camera || g_follow;
+#if !defined(NX_PUBLIC)
+    any |= pair::ready();
+#endif
+    if (any) plat::set_pad_filter(filter);
 }
 
 void tick() {
