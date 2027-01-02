@@ -256,7 +256,12 @@ GpuImage* image_of(uint64_t guest) {
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (!check(p_vkAllocateMemory(vk_device(), &ai, nullptr, &img->memory), "vkAllocateMemory")) return nullptr;
+    if (!check(p_vkAllocateMemory(vk_device(), &ai, nullptr, &img->memory), "vkAllocateMemory")) {
+        p_vkDestroyImage(vk_device(), img->image, nullptr);  // tried again at the next use: not one more each time
+        return nullptr;
+    }
+    img->bytes = int64_t(req.size);
+    live_images().count++, live_images().bytes += img->bytes;
     p_vkBindImageMemory(vk_device(), img->image, img->memory, 0);
     constexpr VkComponentSwizzle kSwizzle[] = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_R,
                                                VK_COMPONENT_SWIZZLE_G,    VK_COMPONENT_SWIZZLE_B,   VK_COMPONENT_SWIZZLE_A};
@@ -275,7 +280,14 @@ GpuImage* image_of(uint64_t guest) {
             (unsigned long long)created, (unsigned long long)guest, (unsigned long long)t->memory,
             img->width, img->height, img->layers, img->levels, t->target, t->format, int(img->format));
     t->image = img;
-    if (t->memory) g_live_images[key] = img;
+    if (t->memory) {
+        g_live_images[key] = img;
+        static size_t look = 4096;  // the entries of freed images go now and then
+        if (g_live_images.size() > look) {
+            std::erase_if(g_live_images, [](const auto& e) { return e.second.expired(); });
+            look = std::max<size_t>(4096, 2 * g_live_images.size());
+        }
+    }
     return img.get();
 }
 
