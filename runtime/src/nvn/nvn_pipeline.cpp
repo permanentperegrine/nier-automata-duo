@@ -1004,6 +1004,7 @@ void apply_texel_writes(VkCommandBuffer cb, Texture& t, GpuImage& img) {
     {
         std::lock_guard lk(objects_lock());
         writes.swap(t.writes);
+        t.writes_look = kTexelQueueLook;
         t.has_writes.store(false, std::memory_order_release);
     }
     if (writes.empty()) return;

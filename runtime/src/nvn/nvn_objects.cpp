@@ -576,13 +576,14 @@ void write_texels(CPU& c, uint64_t row_stride, uint64_t image_stride) {
             std::memcpy(w.data.data() + (z * rows + r) * row,
                         reinterpret_cast<const void*>(data + z * image_stride + r * row_stride), row);
     static std::map<uint64_t, uint64_t> counts;
+    std::vector<Texture::TexelWrite> covered;  // freed after the lock
     std::lock_guard lk(objects_lock());
     uint64_t n = ++counts[c.x[0]];
     if (n == 1 || n == 100 || n == 1000)
         log("nvn: WriteTexels #%llu into %llx (%ux%u fmt %#x): %ux%ux%u at %u,%u,%u level %u, view layer %u of %u%s",
             (unsigned long long)n, (unsigned long long)c.x[0], t->width, t->height, t->format, w.w, w.h, w.d, w.x, w.y, w.z,
             w.level, v.min_layer, t->depth, !v.min_layer ? "" : layers ? " (added)" : " (dropped)");
-    t->writes.push_back(std::move(w));
+    covered = texels_queue(t->writes, t->writes_look, std::move(w));
     t->has_writes.store(true, std::memory_order_release);
 }
 

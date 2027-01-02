@@ -25,6 +25,7 @@
 #include <nx/runtime.h>
 
 #include "vk_bridge.h"  // Vulkan headers without prototypes; the dispatch table is vk_gen.h
+#include "nvn_texel_queue.h"
 
 namespace nx::nvn {
 
@@ -281,6 +282,7 @@ struct Texture : Object {
         std::vector<uint8_t> data;  // rows of whole blocks, tightly packed
     };
     std::vector<TexelWrite> writes;  // under objects_lock()
+    size_t writes_look = kTexelQueueLook;  // the same: when `writes` is looked through (nvn_texel_queue.h)
     // Whether `writes` holds anything: set and cleared with it, under objects_lock() alone, and read without the lock
     // (every sampled texture of every replayed draw asks; docs/nvn/PERF-PLAN.md).
     std::atomic<bool> has_writes{false};
