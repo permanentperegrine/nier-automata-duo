@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string_view>
 
 namespace nx {
 struct CPU;
@@ -21,6 +22,7 @@ constexpr uint32_t who(uint32_t kind) {
 
 struct Seen {
     bool in_play = false, fight = false, broken = false, known_state = false, linked = false;
+    bool route_a_done = false;       // by what the save being played notes
     bool hacking = false;            // the hacking game runs, or fades in or out
     bool flying = false;             // one of the two has a flight unit
     uint32_t player = 0, other = 0;  // their kinds, 0: there is none
@@ -29,6 +31,12 @@ struct Seen {
     float apart = 0;
     uint64_t since = ~0ull;          // frames since the last exchange
 };
+// Whether one of the game's states shows that the first playthrough is over in the save being played. The game's own test for its
+// chapters and for quests that need another route asks for the first two (main+7ae2dc, main+62134c). The first playthrough's own state,
+// Route/A, is there again in a replay of its chapters, so it says nothing against it.
+constexpr bool shows_route_a_done(std::string_view state) {
+    return state == "ending_A" || state == "Route/B" || state == "Route/C" || state == "Route/D";
+}
 constexpr uint32_t kOnFoot = 0x10;   // actions below: standing, walking, running and the like
 constexpr uint32_t kFlight = 0x70, kFlightEnd = 0xa0;  // those with a flight unit, or beside one
 constexpr float kFar = 30;

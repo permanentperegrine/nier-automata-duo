@@ -79,15 +79,29 @@ void tell(const char* what) {
     if (FILE* f = plat::fopen_utf8(plat::data_root() + "/switch_state.txt", "wb")) std::fprintf(f, "%s\n", what), std::fclose(f);
 }
 
-// The state of the group Buddy, as the name of it in the game; 0: there is none.
-uint64_t buddy_state() {
+// Goes through the game's states until `found` says so, which gets the names of the group and of the whole; 0: there is none.
+template <class Found>
+uint64_t find_state(const Found& found) {
     const uint64_t list = g_base + kStates, entries = ld<uint64_t>(list + kEntries), n = ld<uint64_t>(list + kCount);
     if (!entries || n > 4096) return 0;
     for (uint64_t k = 0; k < n; k++) {
         const uint64_t group = ld<uint64_t>(entries + k * kEntry + kGroup), full = ld<uint64_t>(entries + k * kEntry + kFull);
-        if (group && full && !std::strcmp(reinterpret_cast<const char*>(group + kText), "Buddy")) return full;
+        if (full && found(group ? reinterpret_cast<const char*>(group + kText) : "", reinterpret_cast<const char*>(full + kText))) return full;
     }
     return 0;
+}
+// The state of the group Buddy, as the name of it in the game.
+uint64_t buddy_state() {
+    return find_state([](const char* group, const char*) { return !std::strcmp(group, "Buddy"); });
+}
+// For the log: how far the story is.
+std::string route() {
+    std::string all;
+    find_state([&](const char*, const char* full) {
+        if (!std::strncmp(full, "Route/", 6) || !std::strncmp(full, "ending_", 7)) all += std::string(all.empty() ? "" : " ") + full;
+        return false;
+    });
+    return all.empty() ? "no route" : all;
 }
 const char* text(uint64_t name) { return name ? reinterpret_cast<const char*>(name + kText) : "none"; }
 
@@ -113,6 +127,7 @@ Seen look(CPU& c, uint64_t& player, uint64_t& other) {
     s.flying = (player && has_unit(player)) || (other && has_unit(other));
     const uint64_t state = buddy_state();
     s.known_state = state && std::strlen(text(state)) < sizeof g_state;
+    s.route_a_done = find_state([](const char*, const char* full) { return shows_route_a_done(full); }) != 0;
     if (g_at) s.since = g_frame.load(std::memory_order_relaxed) - g_at;
     if (player) s.player = ld<uint32_t>(player + kKind), s.doing = ld<uint32_t>(player + kDoing);
     if (player && other) {
@@ -127,8 +142,8 @@ Seen look(CPU& c, uint64_t& player, uint64_t& other) {
 
 void describe(const char* when, const Seen& s) {
     const uint64_t state = buddy_state();
-    log("pair: %s: %s (%x, doing %x) with %s (%x, mode %u, %s, %.1f away), %s, fight %d%s%s", when, name_of(s.player), s.player, s.doing, name_of(s.other),
-        s.other, s.mode, s.linked ? "linked" : "not linked", double(s.apart), text(state), ld<int32_t>(g_base + kFight), s.hacking ? ", hacking" : "", s.flying ? ", a flight unit" : "");
+    log("pair: %s: %s (%x, doing %x) with %s (%x, mode %u, %s, %.1f away), %s, fight %d%s%s, %s", when, name_of(s.player), s.player, s.doing, name_of(s.other),
+        s.other, s.mode, s.linked ? "linked" : "not linked", double(s.apart), text(state), ld<int32_t>(g_base + kFight), s.hacking ? ", hacking" : "", s.flying ? ", a flight unit" : "", route().c_str());
 }
 
 // The game's exchange, and whether it did what it does. `player` and `other` are those from before.

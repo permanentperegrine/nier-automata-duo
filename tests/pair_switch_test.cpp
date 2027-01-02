@@ -39,6 +39,10 @@ static Name* name(const char* s) {
     return n;
 }
 static uint64_t g_entries[4][4];
+static void route(const char* route, const char* ending = nullptr) {
+    g_entries[2][0] = reinterpret_cast<uint64_t>(name("Route")), g_entries[2][2] = reinterpret_cast<uint64_t>(name(route));
+    g_entries[3][0] = 0, g_entries[3][2] = ending ? reinterpret_cast<uint64_t>(name(ending)) : 0;
+}
 static void state(const char* full) {  // in place of the group's other
     g_entries[1][0] = reinterpret_cast<uint64_t>(name("Buddy")), g_entries[1][2] = reinterpret_cast<uint64_t>(name(full));
 }
@@ -111,22 +115,39 @@ static void begin(bool nine_s_first, const char* s) {
 
 int main() {
     Seen s;
-    s.in_play = s.known_state = s.linked = true, s.player = k9S, s.other = k2B, s.mode = 1, s.doing = 2, s.apart = 3;
+    s.in_play = s.known_state = s.linked = s.route_a_done = true, s.player = k9S, s.other = k2B, s.mode = 1, s.doing = 2, s.apart = 3;
     check(!refusal(s), "two who walk around can be exchanged");
     const auto not_with = [&](auto change) { Seen t = s; change(t); return refusal(t) != nullptr; };
     check(not_with([](Seen& t) { t.in_play = false; }) && not_with([](Seen& t) { t.fight = true; }) && not_with([](Seen& t) { t.broken = true; }) &&
           not_with([](Seen& t) { t.other = 0; }) && not_with([](Seen& t) { t.player = 0x10010; }) && not_with([](Seen& t) { t.other = 0x10203; }) &&
           not_with([](Seen& t) { t.mode = 4; }) && not_with([](Seen& t) { t.linked = false; }) && not_with([](Seen& t) { t.known_state = false; }) &&
           not_with([](Seen& t) { t.doing = 0x84; }) && not_with([](Seen& t) { t.apart = 31; }) && not_with([](Seen& t) { t.apart = 0.0f / 0.0f; }) &&
-          not_with([](Seen& t) { t.since = 3; }) && not_with([](Seen& t) { t.hacking = true; }) && not_with([](Seen& t) { t.flying = true; }) &&
+          not_with([](Seen& t) { t.since = 3; }) && not_with([](Seen& t) { t.hacking = true; }) && not_with([](Seen& t) { t.route_a_done = false; }) && not_with([](Seen& t) { t.flying = true; }) &&
           not_with([](Seen& t) { t.other = 0x10100; }) && not_with([](Seen& t) { t.player = 0x10100; }), "not when anything of that is missing");
     check(!code_known([](uint64_t) { return 0u; }), "other code is not touched");
 
-    nx::st<uint64_t>(base() + 0x12d5c98 + 0x98, reinterpret_cast<uint64_t>(g_entries)), nx::st<uint64_t>(base() + 0x12d5c98 + 0xa0, 3);
+    nx::st<uint64_t>(base() + 0x12d5c98 + 0x98, reinterpret_cast<uint64_t>(g_entries)), nx::st<uint64_t>(base() + 0x12d5c98 + 0xa0, 4);
     nx::st<int32_t>(base() + 0x1682348, -1);
     nx::st<uint32_t>(at(g_b) + 0x5c8, 0x10000), nx::st<uint32_t>(at(g_s) + 0x5c8, 0x10200);
     install(base(), nullptr);  // no code: taken as known
     check(ready(), "it is there");
+
+    begin(false, "Buddy/9S"), wait();
+    frame(true), check(!swapped(false), "not when the save notes no route");
+    for (const char* ending : {"", "ending_B"}) {
+        route("Route/A", *ending ? ending : nullptr), wait(), frame(true);
+        check(!swapped(false), "nor in route A, in a new game or with no mark of its end");
+    }
+    route("Route/A", "ending_A"), wait(), frame(true);
+    check(swapped(false), "but in a replay of route A once it was finished");
+    for (const char* later : {"Route/B", "Route/C", "Route/D"}) {
+        begin(false, "Buddy/9S"), game(0x602b30), route(later), wait(), frame(true), wait(), frame();
+        check(swapped(false), "and in a later route");
+        wait(), frame(true);
+    }
+    route("Route/A", "ending_A"), begin(false, "Buddy/9S"), wait(), frame(true), route("Route/A");
+    wait(), frame(true), check(!swapped(false), "the way back does not ask for it");
+    route("Route/B");
 
     for (const bool nine : {false, true}) {
         const char* own = nine ? "Buddy/Auto" : "Buddy/9S";
