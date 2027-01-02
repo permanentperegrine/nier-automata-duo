@@ -57,6 +57,7 @@
 
 #include "nvn_copy_threads.h"
 #include "nvn_frame_rows.h"
+#include "nvn_image_release.h"
 #include "nvn_page_filter.h"
 #include "nvn_vk.h"
 #include "platform.h"
@@ -166,6 +167,7 @@ uint64_t g_ring_size = 0, g_head = 0, g_tail = 0, g_begin = 0;
 VkBuffer g_spill_buf = VK_NULL_HANDLE;
 uint8_t* g_spill_ptr = nullptr;
 uint64_t g_spill_size = 0, g_spill_used = 0;
+uint64_t g_spill_total = 0;  // of the buffers this submit took so far
 
 // Images of destroyed textures, with the serial of the last submit that may still use them.
 std::mutex g_grave_lock;
@@ -558,7 +560,7 @@ VkCommandBuffer frame_begin(bool replay) {
     s.pool_used = true;
     g_next = (g_next + 1) % g_slot_count;
     g_begin = g_head;
-    g_spill_buf = VK_NULL_HANDLE, g_spill_ptr = nullptr, g_spill_size = g_spill_used = 0;
+    g_spill_buf = VK_NULL_HANDLE, g_spill_ptr = nullptr, g_spill_size = g_spill_used = g_spill_total = 0;
     s.replay = replay, s.part = s.queued = s.waited = 0, s.split_part = -1, s.ok = true;
     s.begin_ns = plat::monotonic_ns();
     g_plan_dispatches = g_seen_dispatches = 0;
@@ -791,12 +793,11 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
             return {g_spill_buf, sat, g_spill_ptr + sat};
         }
 #if defined(__ANDROID__)
-        // If this submit has already spilled >= 48 MB (half the ring, when that is more), avoid runaway VkDeviceMemory allocations
-        // that trigger Android's Low Memory Killer (LMK) or GPU driver out-of-memory.
-        static const uint64_t kMaxSpillBytes = std::max<uint64_t>(48ull << 20, frame_ring_size() / 2);
-        if (g_spill_size && (g_head - g_begin) > (frame_ring_size() + kMaxSpillBytes)) {
-            return {};
-        }
+        // One submit does not take memory without end: that triggers Android's Low Memory Killer (LMK) or GPU driver
+        // out-of-memory. Past this the ring is reclaimed, which can show in the picture, so it is far above what was seen
+        // (NieR: below 300 MB, at a loading).
+        constexpr uint64_t kMaxSpillBytes = 512ull << 20;
+        if (g_spill_total + sz > kMaxSpillBytes) return {};
 #endif
         uint64_t cap = std::max<uint64_t>((sz + al + 0xFFFFFull) & ~0xFFFFFull, 16ull << 20);
         StagingEntry reused{};
@@ -819,6 +820,7 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
         }
         if (reused.ptr) {
             g_spill_buf = reused.buffer, g_spill_ptr = reused.ptr, g_spill_size = reused.cap, g_spill_used = sz;
+            g_spill_total += reused.cap;
             log("nvn/vk: upload ring full (%llu MB in this submit): reused %llu MB spill buffer",
                 (unsigned long long)((g_head - g_begin) >> 20), (unsigned long long)(reused.cap >> 20));
             return {g_spill_buf, 0, g_spill_ptr};
@@ -849,6 +851,7 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
         }
         g_staging_count++, g_staging_bytes += cap;
         g_spill_buf = buffer, g_spill_ptr = static_cast<uint8_t*>(p), g_spill_size = cap, g_spill_used = sz;
+        g_spill_total += cap;
         log("nvn/vk: upload ring full (%llu MB in this submit): spilled %llu MB",
             (unsigned long long)((g_head - g_begin) >> 20), (unsigned long long)(cap >> 20));
         return {g_spill_buf, 0, g_spill_ptr};
@@ -1054,7 +1057,13 @@ void free_retired_images(uint64_t completed) {
             } else {
                 ++it;
             }
-        if (g_reuse_clock % 3600 == 0 && g_reused) log("nvn/vk: %llu images reused", (unsigned long long)g_reused);
+        if (g_reuse_clock % 3600 == 0) {
+            uint64_t staging = g_staging_pool_bytes;
+            for (const StagingEntry& e : g_staging) staging += e.cap;
+            log("nvn/vk: %llu images reused; %lld texture images live, %lld MB, %zu waiting to be freed; upload buffers %llu MB",
+                (unsigned long long)g_reused, (long long)live_images().count.load(), (long long)live_images().bytes.load() >> 20,
+                g_grave.size(), (unsigned long long)(staging >> 20));
+        }
         auto done = std::stable_partition(g_grave.begin(), g_grave.end(),
                                           [&](const auto& e) { return e.first > completed; });
         for (auto it = done; it != g_grave.end(); ++it) dead.push_back(std::move(it->second));
@@ -1076,15 +1085,26 @@ void free_retired_images(uint64_t completed) {
         g_staging.erase(done, g_staging.end());
     }
     for (auto& [b, m] : staging) p_vkDestroyBuffer(vk_device(), b, nullptr), p_vkFreeMemory(vk_device(), m, nullptr);
-    for (auto& img : dead) {
-        if (!img || !img->image) continue;
-        if (img.use_count() > 1) continue;  // another live texture shares it (image_of): freed with the last one
-        forget_image_views(*img);
-        if (img->view) p_vkDestroyImageView(vk_device(), img->view, nullptr);
-        p_vkDestroyImage(vk_device(), img->image, nullptr);
-        if (img->memory) p_vkFreeMemory(vk_device(), img->memory, nullptr);
-        img->image = VK_NULL_HANDLE, img->memory = VK_NULL_HANDLE, img->view = VK_NULL_HANDLE;
-    }
+    release_images(dead, [](GpuImage& img) {
+        if (!img.image) return;
+        forget_image_views(img);
+        if (img.view) p_vkDestroyImageView(vk_device(), img.view, nullptr);
+        p_vkDestroyImage(vk_device(), img.image, nullptr);
+        if (img.memory) p_vkFreeMemory(vk_device(), img.memory, nullptr);
+        img.image = VK_NULL_HANDLE, img.memory = VK_NULL_HANDLE, img.view = VK_NULL_HANDLE;
+        live_images().count--, live_images().bytes -= img.bytes;
+    });
+}
+
+void bury_image(std::shared_ptr<GpuImage> image) {
+    if (!image) return;
+    std::lock_guard lk(g_grave_lock);
+    g_grave.push_back({g_submitted + 1, std::move(image)});
+}
+
+LiveImages& live_images() {
+    static LiveImages all;
+    return all;
 }
 
 // Images of destroyed textures are freed once no submit can use them: the one being recorded now included (a replay

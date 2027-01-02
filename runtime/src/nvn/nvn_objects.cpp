@@ -523,9 +523,11 @@ void hand_image_to_snapshots(uint64_t guest) {  // under objects_lock: the textu
         auto [key, since] = g_snapshot_images.front();
         auto so = objects().find(key);
         auto* snap = so == objects().end() ? nullptr : dynamic_cast<Texture*>(so->second.get());
-        if (snap && std::max<uint64_t>(since, snap->last_sampled) + 2'000'000'000ull > now) break;
+        if (snap && since + 2'000'000'000ull > now) break;
         g_snapshot_images.pop_front();
-        if (snap) snap->image.reset();
+        if (!snap) continue;
+        if (snap->last_sampled + 2'000'000'000ull > now) g_snapshot_images.push_back({key, now});  // the others need not wait for it
+        else bury_image(std::move(snap->image));  // as ~Texture: often the last reference, and a submit may still use it
     }
 }
 
