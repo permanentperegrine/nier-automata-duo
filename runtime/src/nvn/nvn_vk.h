@@ -2,6 +2,8 @@
 // resources, draws). Everything here runs under the GPU lock taken by gpu_submit / gpu_present.
 #pragma once
 
+#include <atomic>
+#include <memory>
 #include <mutex>
 
 #include <string>
@@ -28,6 +30,7 @@ struct GpuImage {
     uint64_t upload_sample = 0;
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    int64_t bytes = 0;  // of `memory`, where live_images counts it
     VkImageView view = VK_NULL_HANDLE;  // every level and layer
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -289,6 +292,11 @@ struct FrameTimes {
 FrameTimes& frame_times();
 void frame_log(uint64_t frames);  // the mode's counters, with the timing log
 void free_retired_images(uint64_t completed);
+void bury_image(std::shared_ptr<GpuImage> image);  // lets go of a texture's image: freed once nobody uses it
+struct LiveImages {  // of image_of, for the log
+    std::atomic<int64_t> count{0}, bytes{0};
+};
+LiveImages& live_images();
 // A GPU-written image of a destroyed texture with the same memory and shape (nvn_frames.cpp), or null.
 std::shared_ptr<GpuImage> reuse_image(const Texture& t);  // images of textures destroyed before submit `completed` + 1
 

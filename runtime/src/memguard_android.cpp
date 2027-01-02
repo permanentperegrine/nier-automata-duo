@@ -70,6 +70,26 @@ uint64_t kb_field(const char* path, const char* key) {
     return kb;
 }
 
+// The lines of /proc/self/maps.
+uint64_t mappings() {
+    FILE* f = std::fopen("/proc/self/maps", "r");
+    if (!f) return 0;
+    uint64_t n = 0;
+    char part[4096];
+    while (const size_t got = std::fread(part, 1, sizeof part, f)) n += uint64_t(std::count(part, part + got, '\n'));
+    std::fclose(f);
+    return n;
+}
+
+uint64_t most_mappings() {
+    unsigned long long n = 0;
+    if (FILE* f = std::fopen("/proc/sys/vm/max_map_count", "r")) {
+        if (std::fscanf(f, "%llu", &n) != 1) n = 0;
+        std::fclose(f);
+    }
+    return n ? n : 65530;  // not every app may read it
+}
+
 struct Read {
     std::atomic<uint64_t> begin{0}, end{0};
 };
@@ -129,6 +149,8 @@ void start_memory_guard() {
                     (unsigned long long)(kb_field("/proc/self/status", "VmSwap:") >> 10),
                     (unsigned long long)(kb_field("/proc/meminfo", "MemAvailable:") >> 10),
                     (unsigned long long)(kb_field("/proc/meminfo", "SwapFree:") >> 10));
+                // The other limit: how many separate mappings a process may have. Past it no allocation works any more.
+                log("memory: %llu mappings of at most %llu", (unsigned long long)mappings(), (unsigned long long)most_mappings());
             }
             if (f > limit) {
                 log("memory: %.2f GB is over the %.1f GB limit (NX_MEM_LIMIT_GB): stopping",
