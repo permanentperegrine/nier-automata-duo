@@ -564,7 +564,7 @@ public class Launcher extends Activity {
         options.add(new Option("NX_DPAD", "Cruceta durante la partida", "D-pad while you play", new String[] {"0", "1"},
                 new String[] {"La del juego (normal)", "Cámara y disparo del pod (arriba: acerca la cámara; abajo: la aleja; derecha: el pod dispara sin parar, sí o no)"},
                 new String[] {"The game's (normal)", "Camera and pod fire (up: camera closer, down: further away, right: constant pod fire on or off)"
-                    + (Release.PUBLIC ? "" : ". Test: left switches between 2B and 9S")}, 0));
+                    + (Release.PUBLIC ? "" : ". Test: left switches between 2B and 9S, in route B only")}, 0));
         options.add(new Option("NX_TOUCH_SHOW", "Controles táctiles", "On-screen controls", new String[] {"1", "0"},
                 new String[] {"Activados", "Desactivados"}, new String[] {"On", "Off"}, 0));
         options.add(new Option("NX_TOUCH_HIDE", "Ocultar controles en pantalla", "Hide on-screen controls",

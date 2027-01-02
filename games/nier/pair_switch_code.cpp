@@ -14,9 +14,10 @@ const char* refusal_back(const Seen& s) {
 const char* refusal(const Seen& s) {
     if (s.broken) return "something was not as expected before: off until the game is started again";
     if (!s.in_play) return "not in play";
-    if (!s.route_a_done) return "only once route A is finished in this save";
+    if (!s.route_b) return "only in route B";
     if (!s.player || !s.other) return "nobody walks along";
     if (!who(s.player) || !who(s.other) || who(s.player) == who(s.other)) return "only 2B and 9S can be exchanged";
+    if (who(s.player) != k9S) return "only when the story has you as 9S";
     if (const char* no = refusal_back(s)) return no;
     if (s.fight) return "a fight";
     if (!s.linked || s.mode != 1) return "the other one does not simply walk along";
