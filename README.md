@@ -149,7 +149,7 @@ up and down switch the camera between three distances, near, normal and far, and
 | Balanced (from the start on an AYN Thor) | 70 to 100% of 1080p, as high as the GPU can hold |
 | Smoothest | always 50% of 1080p |
 | Full 1080p | 1080p, never lowered |
-| Balanced at 720p (not in 1.2.0 yet) | 60 to 100% of 720p, as high as the GPU can hold: for devices too slow for 1080p |
+| Balanced at 720p (not in 1.2.1 yet) | 60 to 100% of 720p, as high as the GPU can hold: for devices too slow for 1080p |
 
 **Frame rate**, right below it, is a choice of its own that only **Battery saver with frame generation** changes, and it changes at once during play: 30 (from the start), 40, or 60 (from the start on an AYN Thor). On a Thor 40 fps takes nearly a third less power than 60.
 
